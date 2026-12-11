@@ -30,8 +30,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install --no-cache-dir edge-tts pillow google-api-python-client google-auth-oauthlib requests
-
+          pip install --no-cache-dir edge-tts gTTS pillow google-api-python-client google-auth-oauthlib requests
       - name: Render 1080x1920 Vertical Short MP4
         env:
           PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}

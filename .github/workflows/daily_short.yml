@@ -1,0 +1,61 @@
+name: Daily UPSC PCS Short Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      payload_json:
+        description: "JSON payload from Google Apps Script"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg & Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: |
+          pip install --no-cache-dir edge-tts pillow google-api-python-client google-auth-oauthlib requests
+
+      - name: Render 1080x1920 Vertical Short MP4
+        env:
+          PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+        run: python render_short.py
+
+      - name: Publish to Rolling GitHub Release (Public MP4 URL for IG Reels)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-reel
+          name: Latest Daily Reel
+          files: daily_short.mp4
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload to YouTube Shorts & Instagram Reels + Notify Telegram
+        env:
+          PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REEL_VIDEO_URL: https://github.com/${{ github.repository }}/releases/download/latest-reel/daily_short.mp4
+        run: python upload_social.py

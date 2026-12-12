@@ -23,18 +23,19 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg, Fonts & Chromium
+      - name: Install FFmpeg, eSpeak-NG, Fonts & Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core fonts-liberation
 
       - name: Install Python dependencies
         run: |
-          pip install --no-cache-dir piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
+          pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
 
-      - name: Render Pro Studio 1080x1920 Short MP4
+      - name: Render Cinematic 1080x1920 Short MP4
         env:
           PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: python render_short.py
 
       - name: Publish to Rolling GitHub Release (Public MP4 URL for IG Reels)

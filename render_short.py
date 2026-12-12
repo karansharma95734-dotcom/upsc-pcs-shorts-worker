@@ -1,8 +1,8 @@
+import base64
 import hashlib
 import html
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -45,32 +45,74 @@ def smart_crop_9_16(img):
         top = max(0, (ih - new_h) // 3)
         img = img.crop((0, top, iw, min(ih, top + new_h)))
     img = img.resize((W, H), Image.Resampling.LANCZOS)
-    img = ImageEnhance.Contrast(img).enhance(1.12)
-    img = ImageEnhance.Color(img).enhance(1.15)
+    img = ImageEnhance.Contrast(img).enhance(1.14)
+    img = ImageEnhance.Color(img).enhance(1.18)
     return img
 
 
 def apply_cinematic_vignette(img, layout):
-    """Keep top/middle showcase bright and readable; darken only where text sits."""
     grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(grad)
     if layout == "hook":
         for y in range(H):
-            a = int(60 + 150 * (y / H) ** 1.4)
+            a = int(50 + 160 * (y / H) ** 1.45)
             draw.line([(0, y), (W, y)], fill=(6, 10, 20, min(215, a)))
     elif layout in ("spotlight", "contrast"):
         for y in range(H):
             if y < int(H * 0.42):
-                a = int(45 + 35 * (y / (H * 0.42)))
+                a = int(35 + 35 * (y / (H * 0.42)))
             else:
                 t = (y - H * 0.42) / (H * 0.58)
-                a = int(80 + 145 * t)
+                a = int(75 + 150 * t)
             draw.line([(0, y), (W, y)], fill=(6, 10, 20, min(225, a)))
     else:
         for y in range(H):
-            a = int(95 + 115 * abs(y - H * 0.45) / (H * 0.55))
+            a = int(90 + 120 * abs(y - H * 0.45) / (H * 0.55))
             draw.line([(0, y), (W, y)], fill=(6, 10, 20, min(215, a)))
     return Image.alpha_composite(img.convert("RGBA"), grad).convert("RGB")
+
+
+def fetch_gemini_art(prompt):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    # Try Gemini 2.5 Flash Image first, then Imagen 3
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key={api_key}"
+        r = requests.post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": f"Generate a vertical 9:16 portrait image: {prompt}"}]}],
+                "generationConfig": {"responseModalities": ["IMAGE"]},
+            },
+            timeout=35,
+        )
+        if r.status_code == 200:
+            for cand in r.json().get("candidates", []):
+                for part in cand.get("content", {}).get("parts", []):
+                    b64 = (part.get("inlineData") or {}).get("data")
+                    if b64:
+                        return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+    except Exception as e:
+        print(f"Gemini Flash Image skip: {e}")
+
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key={api_key}"
+        r = requests.post(
+            url,
+            json={
+                "instances": [{"prompt": prompt}],
+                "parameters": {"sampleCount": 1, "aspectRatio": "9:16"},
+            },
+            timeout=35,
+        )
+        if r.status_code == 200:
+            preds = r.json().get("predictions", [])
+            if preds and preds[0].get("bytesBase64Encoded"):
+                return Image.open(io.BytesIO(base64.b64decode(preds[0]["bytesBase64Encoded"]))).convert("RGB")
+    except Exception as e:
+        print(f"Imagen 3 skip: {e}")
+    return None
 
 
 def fetch_pexels_video(query, out_mp4):
@@ -94,19 +136,17 @@ def fetch_pexels_video(query, out_mp4):
                     if vr.status_code == 200 and len(vr.content) > 100000:
                         with open(out_mp4, "wb") as f:
                             f.write(vr.content)
-                        print(f"Fetched Pexels HD video for '{query}'")
                         return True
     except Exception as e:
         print(f"Pexels video skip: {e}")
     return False
 
 
-def fetch_wikimedia_photo(query, idx, used_urls, out_bg):
+def fetch_wikimedia_photo(query, used_urls):
     if not query:
-        return False
+        return None
     headers = {"User-Agent": "UPSCPCSShortsBot/1.0 (educational-automation)"}
-    search_variants = [query, query.split(" ")[0] + " India"]
-    for q in search_variants:
+    for q in [query, query.split(" ")[0] + " India"]:
         try:
             r = requests.get(
                 "https://commons.wikimedia.org/w/api.php",
@@ -126,8 +166,7 @@ def fetch_wikimedia_photo(query, idx, used_urls, out_bg):
             )
             if r.status_code != 200:
                 continue
-            pages = list((r.json().get("query") or {}).get("pages", {}).values())
-            for p in pages:
+            for p in (r.json().get("query") or {}).get("pages", {}).values():
                 info = (p.get("imageinfo") or [{}])[0]
                 mime = info.get("mime", "")
                 w, h = info.get("width", 0), info.get("height", 0)
@@ -138,15 +177,14 @@ def fetch_wikimedia_photo(query, idx, used_urls, out_bg):
                     continue
                 ir = requests.get(img_url, headers=headers, timeout=20)
                 if ir.status_code == 200 and len(ir.content) > 25000:
-                    img = Image.open(io.BytesIO(ir.content)).convert("RGB")
                     used_urls.add(img_url)
-                    return img
+                    return Image.open(io.BytesIO(ir.content)).convert("RGB")
         except Exception as e:
             print(f"Wikimedia search warn ({q}): {e}")
     return None
 
 
-def fetch_pollinations_art(prompt, seed, out_bg):
+def fetch_pollinations_art(prompt, seed):
     url = (
         f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt)}"
         f"?width=720&height=1280&nologo=true&model=flux&seed={seed}"
@@ -164,13 +202,12 @@ def fetch_pollinations_art(prompt, seed, out_bg):
 def build_procedural_bg(theme_cfg, idx):
     img = Image.new("RGB", (W, H), theme_cfg["bg2"])
     draw = ImageDraw.Draw(img)
-    c1, c2 = theme_cfg["primary"], theme_cfg["secondary"]
+    c1 = theme_cfg["primary"]
     ox = ((idx * 270) % 600) - 150
     oy = ((idx * 390) % 900) + 100
     draw.ellipse((ox, oy, ox + 900, oy + 900), fill=theme_cfg["bg1"])
     draw.ellipse((W - ox - 700, H - oy - 400, W - ox + 200, H - oy + 500), fill=c1)
     img = img.filter(ImageFilter.GaussianBlur(130))
-    # Subtle architectural grid lines
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     od = ImageDraw.Draw(ov)
     for gx in range(0, W, 90):
@@ -189,21 +226,26 @@ def prepare_scene_media(idx, title, slide, theme_cfg, used_urls):
     if fetch_pexels_video(query, out_mp4):
         return ("video", out_mp4, layout)
 
-    img = fetch_wikimedia_photo(query, idx, used_urls, out_bg)
+    ai_prompt = (
+        f"Ultra-detailed cinematic documentary illustration of {query}, context: {title.replace('#Shorts', '')}, "
+        "dramatic golden rim lighting, deep atmospheric perspective, editorial magazine style, "
+        "vertical 9:16 composition, strictly no text, no letters, no watermark"
+    )
+    img = fetch_gemini_art(ai_prompt)
     if img:
-        print(f"Slide {idx+1}: Wikimedia real photo for '{query}'")
+        print(f"Slide {idx+1}: Gemini AI documentary art for '{query}'")
     else:
-        seed = int(hashlib.md5(f"{title}_{idx}".encode()).hexdigest()[:6], 16)
-        ai_prompt = (
-            f"cinematic editorial documentary photography of {query}, {title}, "
-            "dramatic golden hour lighting, rich textures, architectural depth, no text, no watermark"
-        )
-        img = fetch_pollinations_art(ai_prompt, seed, out_bg)
+        img = fetch_wikimedia_photo(query, used_urls)
         if img:
-            print(f"Slide {idx+1}: AI editorial art for '{query}'")
+            print(f"Slide {idx+1}: Wikimedia real photo for '{query}'")
         else:
-            print(f"Slide {idx+1}: Procedural theme canvas")
-            img = build_procedural_bg(theme_cfg, idx)
+            seed = int(hashlib.md5(f"{title}_{idx}".encode()).hexdigest()[:6], 16)
+            img = fetch_pollinations_art(ai_prompt, seed)
+            if img:
+                print(f"Slide {idx+1}: Pollinations AI art for '{query}'")
+            else:
+                print(f"Slide {idx+1}: Procedural theme canvas")
+                img = build_procedural_bg(theme_cfg, idx)
 
     img = apply_cinematic_vignette(smart_crop_9_16(img), layout)
     img.save(out_bg)
@@ -218,7 +260,6 @@ def build_overlay_png(idx, total, title, hook, slide, theme_cfg, layout, out_png
     heading = html.escape(slide.get("heading", ""))
     body = html.escape(slide.get("body", ""))
     title_clean = html.escape(title.replace("#Shorts", "").strip())
-    hook_clean = html.escape(hook)
 
     dots = "".join(
         f'<span class="dot {"active" if d == idx else ""}" style="{"background:"+accent+";box-shadow:0 0 14px "+accent if d==idx else ""}"></span>'
@@ -390,7 +431,6 @@ def build_overlay_png(idx, total, title, hook, slide, theme_cfg, layout, out_png
 
 
 def generate_voiceover(text, title, out_wav):
-    # Primary: Kokoro-82M Neural TTS (warm, expressive, human-like)
     try:
         import soundfile as sf
         from kokoro_onnx import Kokoro
@@ -405,12 +445,8 @@ def generate_voiceover(text, title, out_wav):
                 f.write(requests.get(voices_url, timeout=45).content)
 
         kokoro = Kokoro("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
-        # Alternate between top natural voices (warm storytelling vs crisp British narrator)
         h = int(hashlib.md5(title.encode()).hexdigest()[:2], 16)
-        if h % 2 == 0:
-            voice, lang = "af_heart", "en-us"
-        else:
-            voice, lang = "bm_george", "en-gb"
+        voice, lang = ("af_heart", "en-us") if h % 2 == 0 else ("bm_george", "en-gb")
         samples, sample_rate = kokoro.create(text, voice=voice, speed=1.04, lang=lang)
         sf.write(out_wav, samples, sample_rate)
         if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
@@ -419,7 +455,6 @@ def generate_voiceover(text, title, out_wav):
     except Exception as e:
         print(f"Kokoro fallback to Piper: {e}")
 
-    # Secondary: Piper neural voice
     try:
         model_url = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx"
         if not os.path.exists("voice_model.onnx"):
@@ -432,7 +467,6 @@ def generate_voiceover(text, title, out_wav):
             input=text.encode("utf-8"), check=True
         )
         if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
-            print("Voiceover generated with Piper Alba")
             return
     except Exception as e:
         print(f"Piper fallback to gTTS: {e}")
@@ -442,12 +476,22 @@ def generate_voiceover(text, title, out_wav):
     subprocess.run(["ffmpeg", "-y", "-i", "voice_tmp.mp3", out_wav], check=True)
 
 
-def synthesize_ambient_bgm(duration_sec, out_wav):
-    """Warm, subtle harmonic ambient pad so Shorts feel cinematic without any external file."""
+def write_wav(path, audio_float, sr=24000):
+    pcm = np.clip(audio_float * 32767, -32767, 32767).astype(np.int16)
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+def synthesize_audio_assets(duration_sec, transition_times, hack_time):
+    """Synthesize warm ambient BGM + crisp whoosh transitions + memory-hack ding SFX."""
     sr = 24000
     n_samples = int((duration_sec + 1.0) * sr)
     t = np.linspace(0, n_samples / sr, n_samples, dtype=np.float32)
-    # Soft D-minor / F-major ambient chord progression
+
+    # 1. Warm cinematic pad
     pad = (
         0.35 * np.sin(2 * np.pi * 146.83 * t) +
         0.25 * np.sin(2 * np.pi * 220.00 * t) +
@@ -455,13 +499,34 @@ def synthesize_ambient_bgm(duration_sec, out_wav):
         0.15 * np.sin(2 * np.pi * 329.63 * t)
     )
     lfo = 0.65 + 0.35 * np.sin(2 * np.pi * 0.22 * t)
-    audio = (pad * lfo * 0.14)
-    pcm = np.clip(audio * 32767, -32767, 32767).astype(np.int16)
-    with wave.open(out_wav, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
+    bgm = pad * lfo * 0.12
+    write_wav("bgm_auto.wav", bgm, sr)
+
+    # 2. SFX track (whooshes at transitions + soft chime at memory hack)
+    sfx = np.zeros(n_samples, dtype=np.float32)
+    rng = np.random.default_rng(42)
+    whoosh_len = int(0.32 * sr)
+    wt = np.linspace(0, 1, whoosh_len, dtype=np.float32)
+    whoosh_env = np.sin(np.pi * wt) ** 2
+    raw_noise = rng.normal(0, 1, whoosh_len).astype(np.float32)
+    # Simple moving-average smoothing to make noise warm & airy
+    kernel = np.ones(18, dtype=np.float32) / 18.0
+    whoosh = np.convolve(raw_noise, kernel, mode="same") * whoosh_env * 0.45
+
+    for ts in transition_times:
+        idx = int(max(0, ts - 0.15) * sr)
+        end = min(n_samples, idx + whoosh_len)
+        sfx[idx:end] += whoosh[:end - idx]
+
+    # Soft harmonic bell ding on Memory Hack reveal
+    ding_len = int(0.65 * sr)
+    dt = np.linspace(0, 0.65, ding_len, dtype=np.float32)
+    ding = (np.sin(2 * np.pi * 880 * dt) + 0.5 * np.sin(2 * np.pi * 1318.5 * dt)) * np.exp(-6.5 * dt) * 0.22
+    h_idx = int(max(0, hack_time) * sr)
+    h_end = min(n_samples, h_idx + ding_len)
+    if h_end > h_idx:
+        sfx[h_idx:h_end] += ding[:h_end - h_idx]
+    write_wav("sfx_auto.wav", sfx, sr)
 
 
 def get_duration(path):
@@ -480,11 +545,12 @@ def fmt_ass_time(sec):
 
 
 def build_karaoke_ass(narration, total_dur, out_ass):
+    """Word-by-word active gold highlight captions in 3-word phrases."""
     words = re.findall(r"\S+", narration)
-    chunks = [" ".join(words[i:i+3]) for i in range(0, len(words), 3)]
-    if not chunks:
-        chunks = ["UPSC & Punjab PCS Prelims"]
-    sec_per_chunk = total_dur / len(chunks)
+    if not words:
+        words = ["UPSC", "Punjab", "PCS", "Prelims"]
+    chunks = [words[i:i+3] for i in range(0, len(words), 3)]
+    sec_per_word = total_dur / len(words)
 
     header = """[Script Info]
 ScriptType: v4.00+
@@ -493,16 +559,21 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,Montserrat,62,&H0000E5FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,210,1
+Style: Cap,Montserrat,64,&H0000D7FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,210,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
-    for i, chunk in enumerate(chunks):
-        t0 = fmt_ass_time(i * sec_per_chunk)
-        t1 = fmt_ass_time((i + 1) * sec_per_chunk)
-        lines.append(f"Dialogue: 0,{t0},{t1},Cap,,0,0,0,,{{\\fad(60,60)}}{chunk.upper()}\n")
+    cur_t = 0.0
+    for chunk in chunks:
+        chunk_dur = len(chunk) * sec_per_word
+        t0 = fmt_ass_time(cur_t)
+        t1 = fmt_ass_time(cur_t + chunk_dur)
+        k_cs = max(10, int(round(sec_per_word * 100)))
+        karaoke_text = " ".join(f"{{\\kf{k_cs}}}{w.upper()}" for w in chunk)
+        lines.append(f"Dialogue: 0,{t0},{t1},Cap,,0,0,0,,{karaoke_text}\n")
+        cur_t += chunk_dur
     with open(out_ass, "w", encoding="utf-8") as f:
         f.writelines(lines)
 
@@ -551,17 +622,20 @@ def main():
         if media_type == "video":
             bg_filter = (
                 f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
-                f"crop={W}:{H},eq=brightness=-0.12:contrast=1.10,fps={FPS}[bg]"
+                f"crop={W}:{H},eq=brightness=-0.10:contrast=1.10,fps={FPS}[bg]"
             )
             bg_inputs = ["-stream_loop", "-1", "-i", media_path]
         else:
             bg_filter = f"[0:v]{motions[i % len(motions)].format(frames=frames)}[bg]"
             bg_inputs = ["-loop", "1", "-i", media_path]
 
+        # Animated overlay slide-up + fade-in over first 0.40s of each scene
         subprocess.run([
             "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", ov,
             "-filter_complex",
-            f"{bg_filter};[1:v]scale={W}:{H}[ov];[bg][ov]overlay=0:0:shortest=1,format=yuv420p[v]",
+            f"{bg_filter};"
+            f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.35:alpha=1[ov];"
+            f"[bg][ov]overlay=0:'max(0,95*(1-min(t/0.40,1)))':shortest=1,format=yuv420p[v]",
             "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
         ], check=True)
@@ -573,16 +647,17 @@ def main():
         inputs.extend(["-i", c])
 
     filter_parts = []
+    transition_times = []
     last_label = "[0:v]"
     offset = clip_dur - fade
     for i in range(1, n):
+        transition_times.append(offset)
         out_label = f"[v{i}]" if i < n - 1 else "[vcat]"
         tr = transitions[(i - 1) % len(transitions)]
         filter_parts.append(f"{last_label}[{i}:v]xfade=transition={tr}:duration={fade}:offset={offset:.2f}{out_label}")
         last_label = out_label
         offset += clip_dur - fade
 
-    # Animated top progress bar + karaoke captions
     build_karaoke_ass(narration, dur, "captions.ass")
     pcolor = theme_cfg["secondary"]
     filter_parts.append(
@@ -590,11 +665,17 @@ def main():
         f"[vprog]ass=captions.ass[vfinal]"
     )
 
+    hack_time = transition_times[-1] + 0.15 if transition_times else dur * 0.75
+    synthesize_audio_assets(dur, transition_times, hack_time)
     bgm_file = "bgm.mp3" if os.path.exists("bgm.mp3") else "bgm_auto.wav"
-    if bgm_file == "bgm_auto.wav":
-        synthesize_ambient_bgm(dur, bgm_file)
-    audio_inputs = ["-i", "voice.wav", "-stream_loop", "-1", "-i", bgm_file]
-    audio_filter = f"[{n}:a]loudnorm[vo];[{n+1}:a]volume=0.10[bgm];[vo][bgm]amix=inputs=2:duration=first[afinal]"
+
+    audio_inputs = ["-i", "voice.wav", "-stream_loop", "-1", "-i", bgm_file, "-i", "sfx_auto.wav"]
+    audio_filter = (
+        f"[{n}:a]loudnorm[vo];"
+        f"[{n+1}:a]volume=0.10[bgm];"
+        f"[{n+2}:a]volume=0.65[sfx];"
+        f"[vo][bgm][sfx]amix=inputs=3:duration=first[afinal]"
+    )
 
     subprocess.run([
         "ffmpeg", "-y", *inputs, *audio_inputs,
@@ -604,7 +685,7 @@ def main():
         "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "daily_short.mp4"
     ], check=True)
-    print(f"Cinematic V3 daily_short.mp4 rendered ({dur:.1f}s, theme={theme_key})")
+    print(f"Cinematic V4 daily_short.mp4 rendered ({dur:.1f}s, theme={theme_key})")
 
 
 if __name__ == "__main__":

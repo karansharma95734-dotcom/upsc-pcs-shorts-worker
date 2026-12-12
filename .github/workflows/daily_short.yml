@@ -32,9 +32,10 @@ jobs:
         run: |
           pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
 
-      - name: Render Cinematic 1080x1920 Short MP4
+      - name: Render Cinematic V4 1080x1920 Short MP4
         env:
           PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: python render_short.py
 

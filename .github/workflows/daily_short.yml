@@ -23,15 +23,16 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg & Fonts
+      - name: Install FFmpeg, Fonts & Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation
 
       - name: Install Python dependencies
         run: |
-          pip install --no-cache-dir edge-tts gTTS pillow google-api-python-client google-auth-oauthlib requests
-      - name: Render 1080x1920 Vertical Short MP4
+          pip install --no-cache-dir piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
+
+      - name: Render Pro Studio 1080x1920 Short MP4
         env:
           PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
         run: python render_short.py

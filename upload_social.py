@@ -9,7 +9,7 @@ from googleapiclient.http import MediaFileUpload
 
 def _get_youtube_access_token(cid, csec, rtok):
     print(f"YT creds check: cid_len={len(cid)} ({cid[:12]}...), csec_len={len(csec)}, rtok_len={len(rtok)} ({rtok[:10]}...)")
-    r = [invalid URL](
+    r = requests.post(
         "https://oauth2.googleapis.com/token",
         data={
             "client_id": cid,
@@ -48,7 +48,7 @@ def upload_youtube_short(payload):
             "title": title,
             "description": desc,
             "tags": ["UPSC", "PunjabPCS", "Shorts", "IAS", "PCS", "Prelims"],
-            "categoryId": "27"
+            "categoryId": "27"  # Education
         },
         "status": {
             "privacyStatus": "public",
@@ -59,10 +59,10 @@ def upload_youtube_short(payload):
     req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     resp = None
     while resp is None:
-        _, resp = [invalid URL]_chunk()
+        _, resp = req.next_chunk()
     vid_id = resp.get("id")
     print("Uploaded YouTube Short:", vid_id)
-    return f"[invalid URL]" if vid_id else None
+    return f"https://youtube.com/shorts/{vid_id}" if vid_id else None
 
 
 def upload_instagram_reel(payload):
@@ -73,7 +73,7 @@ def upload_instagram_reel(payload):
         print("Instagram credentials missing; skipping IG Reels upload.")
         return None
 
-    r1 = [invalid URL](f"[invalid URL]", data={
+    r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
         "media_type": "REELS",
         "video_url": video_url,
         "caption": payload.get("caption", "#UPSC #PunjabPCS #Reels"),
@@ -88,7 +88,7 @@ def upload_instagram_reel(payload):
     for _ in range(18):
         time.sleep(5)
         st = requests.get(
-            f"[invalid URL]",
+            f"https://graph.facebook.com/v21.0/{cid}",
             params={"fields": "status_code", "access_token": token}
         ).json()
         code = st.get("status_code")
@@ -98,7 +98,7 @@ def upload_instagram_reel(payload):
             print("IG Reel processing error:", st)
             return None
 
-    pub = [invalid URL](f"[invalid URL]", data={
+    pub = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media_publish", data={
         "creation_id": cid,
         "access_token": token
     }).json()
@@ -118,7 +118,7 @@ def notify_telegram(yt_url, ig_id, title):
         lines.append(f"📸 Instagram Reel ID: <code>{ig_id}</code>")
     if not yt_url and not ig_id:
         lines.append("⚠️ Both YouTube and Instagram uploads failed — check GitHub Actions logs.")
-    [invalid URL](f"[invalid URL]", data={
+    requests.post(f"https://api.telegram.org/bot{bot}/sendMessage", data={
         "chat_id": chat,
         "text": "\n".join(lines),
         "parse_mode": "HTML"

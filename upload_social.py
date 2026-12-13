@@ -62,6 +62,24 @@ def upload_youtube_short(payload):
         _, resp = req.next_chunk()
     vid_id = resp.get("id")
     print("Uploaded YouTube Short:", vid_id)
+    if vid_id:
+        try:
+            youtube.commentThreads().insert(
+                part="snippet",
+                body={
+                    "snippet": {
+                        "videoId": vid_id,
+                        "topLevelComment": {
+                            "snippet": {
+                                "textOriginal": "📲 Get FREE Daily UPSC & Punjab PCS Prelims PDFs, PIB Digests & PYQs on Telegram: https://t.me/UPSC_PCS_Auto"
+                            }
+                        }
+                    }
+                }
+            ).execute()
+            print("Posted Telegram invite comment on YouTube Short.")
+        except Exception as ce:
+            print("Auto-comment skipped (optional scope):", ce)
     return f"https://youtube.com/shorts/{vid_id}" if vid_id else None
 
 

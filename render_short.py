@@ -76,7 +76,6 @@ def fetch_gemini_art(prompt):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
-    # Try Gemini 2.5 Flash Image first, then Imagen 3
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key={api_key}"
         r = requests.post(
@@ -252,7 +251,7 @@ def prepare_scene_media(idx, title, slide, theme_cfg, used_urls):
     return ("image", out_bg, layout)
 
 
-def build_overlay_png(idx, total, title, hook, slide, theme_cfg, layout, out_png):
+def build_overlay_png(idx, total, title, slide, theme_cfg, layout, out_png):
     chrome = find_chrome()
     accent = slide.get("accent") or theme_cfg["primary"]
     sec_accent = theme_cfg["secondary"]
@@ -430,7 +429,59 @@ def build_overlay_png(idx, total, title, hook, slide, theme_cfg, layout, out_png
         raise RuntimeError("Chrome/Chromium not found for HTML overlay rendering")
 
 
-def generate_voiceover(text, title, out_wav):
+def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    directed_prompt = (
+        "Read aloud as a warm, calm, articulate human UPSC mentor speaking at a natural, "
+        "unhurried, engaging documentary pace with clear pauses between sentences:\n\n" + text
+    )
+    r = requests.post(
+        url,
+        json={
+            "contents": [{"parts": [{"text": directed_prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "temperature": 0.7,
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": voice_name}
+                    }
+                },
+            },
+        },
+        timeout=45,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"Gemini TTS {r.status_code}: {r.text[:200]}")
+    for cand in r.json().get("candidates", []):
+        for part in cand.get("content", {}).get("parts", []):
+            inline = part.get("inlineData") or {}
+            b64 = inline.get("data")
+            if b64:
+                pcm_bytes = base64.b64decode(b64)
+                with wave.open(out_wav, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(24000)
+                    wf.writeframes(pcm_bytes)
+                return True
+    raise RuntimeError("Gemini TTS returned no audio payload")
+
+
+def generate_segment_voiceover(text, title, seg_idx, out_wav):
+    """Natural human voiceover: Gemini 2.5 Flash TTS primary, Kokoro-82M (0.90x calm pace) fallback."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if api_key:
+        try:
+            h = int(hashlib.md5(title.encode()).hexdigest()[:2], 16)
+            voice_name = "Charon" if h % 2 == 0 else "Aoede"
+            _gemini_tts_chunk(text, voice_name, api_key, out_wav)
+            if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
+                print(f"Segment {seg_idx+1}: Gemini 2.5 Flash TTS ({voice_name})")
+                return
+        except Exception as e:
+            print(f"Segment {seg_idx+1} Gemini TTS fallback: {e}")
+
     try:
         import soundfile as sf
         from kokoro_onnx import Kokoro
@@ -447,33 +498,59 @@ def generate_voiceover(text, title, out_wav):
         kokoro = Kokoro("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
         h = int(hashlib.md5(title.encode()).hexdigest()[:2], 16)
         voice, lang = ("af_heart", "en-us") if h % 2 == 0 else ("bm_george", "en-gb")
-        samples, sample_rate = kokoro.create(text, voice=voice, speed=1.04, lang=lang)
+        # Calm, unhurried pace (0.90x instead of 1.04x)
+        samples, sample_rate = kokoro.create(text, voice=voice, speed=0.90, lang=lang)
         sf.write(out_wav, samples, sample_rate)
         if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
-            print(f"Voiceover generated with Kokoro-82M ({voice})")
+            print(f"Segment {seg_idx+1}: Kokoro-82M ({voice}, 0.90x)")
             return
     except Exception as e:
         print(f"Kokoro fallback to Piper: {e}")
 
-    try:
-        model_url = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx"
-        if not os.path.exists("voice_model.onnx"):
-            with open("voice_model.onnx", "wb") as f:
-                f.write(requests.get(model_url, timeout=30).content)
-            with open("voice_model.onnx.json", "wb") as f:
-                f.write(requests.get(model_url + ".json", timeout=15).content)
-        subprocess.run(
-            ["piper", "--model", "voice_model.onnx", "--output_file", out_wav],
-            input=text.encode("utf-8"), check=True
-        )
-        if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
-            return
-    except Exception as e:
-        print(f"Piper fallback to gTTS: {e}")
-
     from gtts import gTTS
-    gTTS(text=text, lang="en", tld="co.in", slow=False).save("voice_tmp.mp3")
-    subprocess.run(["ffmpeg", "-y", "-i", "voice_tmp.mp3", out_wav], check=True)
+    gTTS(text=text, lang="en", tld="co.in", slow=False).save(f"voice_tmp_{seg_idx}.mp3")
+    subprocess.run(["ffmpeg", "-y", "-i", f"voice_tmp_{seg_idx}.mp3", out_wav], check=True)
+
+
+def split_narration_into_segments(narration, slide_narrations, n):
+    if isinstance(slide_narrations, list) and len(slide_narrations) >= n:
+        return [str(x).strip() for x in slide_narrations[:n]]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", narration.strip()) if s.strip()]
+    if len(sentences) >= n:
+        groups = [[] for _ in range(n)]
+        for idx, s in enumerate(sentences):
+            groups[min(n - 1, int(idx * n / len(sentences)))].append(s)
+        return [" ".join(g) if g else narration for g in groups]
+    words = narration.split()
+    chunk = max(1, len(words) // n)
+    return [" ".join(words[i * chunk:(i + 1) * chunk if i < n - 1 else len(words)]) for i in range(n)]
+
+
+def build_synced_voiceover(segments, title):
+    seg_durations = []
+    padded_wavs = []
+    for i, seg_text in enumerate(segments):
+        raw_wav = f"seg_raw_{i}.wav"
+        pad_wav = f"seg_pad_{i}.wav"
+        generate_segment_voiceover(seg_text, title, i, raw_wav)
+        # Add clean 0.35s breathing pause after each segment (0.60s on final slide)
+        pad_sec = 0.60 if i == len(segments) - 1 else 0.35
+        subprocess.run([
+            "ffmpeg", "-y", "-i", raw_wav,
+            "-af", f"aresample=24000,apad=pad_dur={pad_sec}",
+            "-ar", "24000", "-ac", "1", pad_wav
+        ], check=True)
+        seg_durations.append(max(3.5, get_duration(pad_wav)))
+        padded_wavs.append(pad_wav)
+
+    with open("voice_concat.txt", "w", encoding="utf-8") as f:
+        for pw in padded_wavs:
+            f.write(f"file '{os.path.abspath(pw)}'\n")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "voice_concat.txt",
+        "-c:a", "pcm_s16le", "voice.wav"
+    ], check=True)
+    return seg_durations
 
 
 def write_wav(path, audio_float, sr=24000):
@@ -486,12 +563,10 @@ def write_wav(path, audio_float, sr=24000):
 
 
 def synthesize_audio_assets(duration_sec, transition_times, hack_time):
-    """Synthesize warm ambient BGM + crisp whoosh transitions + memory-hack ding SFX."""
     sr = 24000
     n_samples = int((duration_sec + 1.0) * sr)
     t = np.linspace(0, n_samples / sr, n_samples, dtype=np.float32)
 
-    # 1. Warm cinematic pad
     pad = (
         0.35 * np.sin(2 * np.pi * 146.83 * t) +
         0.25 * np.sin(2 * np.pi * 220.00 * t) +
@@ -499,29 +574,25 @@ def synthesize_audio_assets(duration_sec, transition_times, hack_time):
         0.15 * np.sin(2 * np.pi * 329.63 * t)
     )
     lfo = 0.65 + 0.35 * np.sin(2 * np.pi * 0.22 * t)
-    bgm = pad * lfo * 0.12
-    write_wav("bgm_auto.wav", bgm, sr)
+    write_wav("bgm_auto.wav", pad * lfo * 0.11, sr)
 
-    # 2. SFX track (whooshes at transitions + soft chime at memory hack)
     sfx = np.zeros(n_samples, dtype=np.float32)
     rng = np.random.default_rng(42)
     whoosh_len = int(0.32 * sr)
     wt = np.linspace(0, 1, whoosh_len, dtype=np.float32)
     whoosh_env = np.sin(np.pi * wt) ** 2
     raw_noise = rng.normal(0, 1, whoosh_len).astype(np.float32)
-    # Simple moving-average smoothing to make noise warm & airy
     kernel = np.ones(18, dtype=np.float32) / 18.0
-    whoosh = np.convolve(raw_noise, kernel, mode="same") * whoosh_env * 0.45
+    whoosh = np.convolve(raw_noise, kernel, mode="same") * whoosh_env * 0.38
 
     for ts in transition_times:
         idx = int(max(0, ts - 0.15) * sr)
         end = min(n_samples, idx + whoosh_len)
         sfx[idx:end] += whoosh[:end - idx]
 
-    # Soft harmonic bell ding on Memory Hack reveal
     ding_len = int(0.65 * sr)
     dt = np.linspace(0, 0.65, ding_len, dtype=np.float32)
-    ding = (np.sin(2 * np.pi * 880 * dt) + 0.5 * np.sin(2 * np.pi * 1318.5 * dt)) * np.exp(-6.5 * dt) * 0.22
+    ding = (np.sin(2 * np.pi * 880 * dt) + 0.5 * np.sin(2 * np.pi * 1318.5 * dt)) * np.exp(-6.5 * dt) * 0.20
     h_idx = int(max(0, hack_time) * sr)
     h_end = min(n_samples, h_idx + ding_len)
     if h_end > h_idx:
@@ -544,14 +615,8 @@ def fmt_ass_time(sec):
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def build_karaoke_ass(narration, total_dur, out_ass):
-    """Word-by-word active gold highlight captions in 3-word phrases."""
-    words = re.findall(r"\S+", narration)
-    if not words:
-        words = ["UPSC", "Punjab", "PCS", "Prelims"]
-    chunks = [words[i:i+3] for i in range(0, len(words), 3)]
-    sec_per_word = total_dur / len(words)
-
+def build_synced_karaoke_ass(segments, seg_durations, out_ass):
+    """Build readable 4-word gold-highlight captions synced directly to each segment's actual duration."""
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -559,21 +624,31 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,Montserrat,64,&H0000D7FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,210,1
+Style: Cap,Montserrat,60,&H0000D7FF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,210,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
     cur_t = 0.0
-    for chunk in chunks:
-        chunk_dur = len(chunk) * sec_per_word
-        t0 = fmt_ass_time(cur_t)
-        t1 = fmt_ass_time(cur_t + chunk_dur)
-        k_cs = max(10, int(round(sec_per_word * 100)))
-        karaoke_text = " ".join(f"{{\\kf{k_cs}}}{w.upper()}" for w in chunk)
-        lines.append(f"Dialogue: 0,{t0},{t1},Cap,,0,0,0,,{karaoke_text}\n")
-        cur_t += chunk_dur
+    for seg_text, seg_dur in zip(segments, seg_durations):
+        words = re.findall(r"\S+", seg_text)
+        if not words:
+            cur_t += seg_dur
+            continue
+        spoken_dur = max(1.0, seg_dur - 0.35)
+        chunks = [words[i:i+4] for i in range(0, len(words), 4)]
+        sec_per_word = spoken_dur / len(words)
+        t_pos = cur_t
+        for chunk in chunks:
+            cdur = len(chunk) * sec_per_word
+            t0 = fmt_ass_time(t_pos)
+            t1 = fmt_ass_time(t_pos + cdur)
+            k_cs = max(12, int(round(sec_per_word * 100)))
+            karaoke_text = " ".join(f"{{\\kf{k_cs}}}{w.upper()}" for w in chunk)
+            lines.append(f"Dialogue: 0,{t0},{t1},Cap,,0,0,0,,{karaoke_text}\n")
+            t_pos += cdur
+        cur_t += seg_dur
     with open(out_ass, "w", encoding="utf-8") as f:
         f.writelines(lines)
 
@@ -581,7 +656,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def main():
     payload = json.loads(os.environ["PAYLOAD_JSON"])
     title = payload.get("title", "UPSC & Punjab PCS Prelims")
-    hook = payload.get("hook", "High-Yield Prelims Trap!")
     theme_key = str(payload.get("theme", "")).lower()
     if theme_key not in THEMES:
         tl = title.lower()
@@ -596,27 +670,30 @@ def main():
     theme_cfg = THEMES[theme_key]
     slides = payload.get("slides", [])[:5]
     narration = payload.get("narration", "Subscribe for daily UPSC and Punjab PCS Prelims tricks.")
+    slide_narrations = payload.get("slide_narrations")
 
-    generate_voiceover(narration, title, "voice.wav")
-    dur = max(14.0, get_duration("voice.wav"))
     n = len(slides)
-    fade = 0.40
-    clip_dur = (dur + fade * (n - 1)) / n
+    segments = split_narration_into_segments(narration, slide_narrations, n)
+    seg_durations = build_synced_voiceover(segments, title)
+    dur = get_duration("voice.wav")
 
+    fade = 0.45
     used_urls = set()
     clip_paths = []
+    # Calmer, smoother Ken Burns camera motion
     motions = [
-        f"scale=1280:-1,zoompan=z='min(zoom+0.0014,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
-        f"scale=1280:-1,zoompan=z='1.12':x='min(iw-iw/zoom,on*1.2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
-        f"scale=1280:-1,zoompan=z='max(1.0,1.15-0.0014*on)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
-        f"scale=1280:-1,zoompan=z='1.12':x='max(0,iw-iw/zoom-on*1.2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
+        f"scale=1280:-1,zoompan=z='min(zoom+0.0009,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
+        f"scale=1280:-1,zoompan=z='1.08':x='min(iw-iw/zoom,on*0.8)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
+        f"scale=1280:-1,zoompan=z='max(1.0,1.10-0.0009*on)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
+        f"scale=1280:-1,zoompan=z='1.08':x='max(0,iw-iw/zoom-on*0.8)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
     ]
 
     for i, s in enumerate(slides):
+        clip_dur = seg_durations[i] + (fade if i < n - 1 else 0.0)
         media_type, media_path, layout = prepare_scene_media(i, title, s, theme_cfg, used_urls)
         ov = f"ov_{i}.png"
         clip = f"clip_{i}.mp4"
-        build_overlay_png(i, n, title, hook, s, theme_cfg, layout, ov)
+        build_overlay_png(i, n, title, s, theme_cfg, layout, ov)
         frames = int(clip_dur * FPS) + 2
 
         if media_type == "video":
@@ -629,13 +706,12 @@ def main():
             bg_filter = f"[0:v]{motions[i % len(motions)].format(frames=frames)}[bg]"
             bg_inputs = ["-loop", "1", "-i", media_path]
 
-        # Animated overlay slide-up + fade-in over first 0.40s of each scene
         subprocess.run([
             "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", ov,
             "-filter_complex",
             f"{bg_filter};"
-            f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.35:alpha=1[ov];"
-            f"[bg][ov]overlay=0:'max(0,95*(1-min(t/0.40,1)))':shortest=1,format=yuv420p[v]",
+            f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.45:alpha=1[ov];"
+            f"[bg][ov]overlay=0:'max(0,90*(1-min(t/0.50,1)))':shortest=1,format=yuv420p[v]",
             "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
         ], check=True)
@@ -649,16 +725,16 @@ def main():
     filter_parts = []
     transition_times = []
     last_label = "[0:v]"
-    offset = clip_dur - fade
+    offset = seg_durations[0]
     for i in range(1, n):
         transition_times.append(offset)
         out_label = f"[v{i}]" if i < n - 1 else "[vcat]"
         tr = transitions[(i - 1) % len(transitions)]
         filter_parts.append(f"{last_label}[{i}:v]xfade=transition={tr}:duration={fade}:offset={offset:.2f}{out_label}")
         last_label = out_label
-        offset += clip_dur - fade
+        offset += seg_durations[i]
 
-    build_karaoke_ass(narration, dur, "captions.ass")
+    build_synced_karaoke_ass(segments, seg_durations, "captions.ass")
     pcolor = theme_cfg["secondary"]
     filter_parts.append(
         f"{last_label}drawbox=x=0:y=0:w='iw*t/{dur:.2f}':h=10:color={pcolor}:t=fill[vprog];"
@@ -672,8 +748,8 @@ def main():
     audio_inputs = ["-i", "voice.wav", "-stream_loop", "-1", "-i", bgm_file, "-i", "sfx_auto.wav"]
     audio_filter = (
         f"[{n}:a]loudnorm[vo];"
-        f"[{n+1}:a]volume=0.10[bgm];"
-        f"[{n+2}:a]volume=0.65[sfx];"
+        f"[{n+1}:a]volume=0.09[bgm];"
+        f"[{n+2}:a]volume=0.55[sfx];"
         f"[vo][bgm][sfx]amix=inputs=3:duration=first[afinal]"
     )
 
@@ -685,7 +761,7 @@ def main():
         "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "daily_short.mp4"
     ], check=True)
-    print(f"Cinematic V4 daily_short.mp4 rendered ({dur:.1f}s, theme={theme_key})")
+    print(f"Cinematic V5 daily_short.mp4 rendered ({dur:.1f}s, theme={theme_key})")
 
 
 if __name__ == "__main__":

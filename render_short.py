@@ -294,6 +294,14 @@ def build_overlay_png(idx, total, title, slide, theme_cfg, layout, out_png):
             <div class="body">{body}</div>
           </div>
         </div>"""
+    elif layout == "poll":
+        main_block = f"""
+        <div class="hack-card" style="border:3px solid #FACC15;box-shadow:0 0 48px #FACC1555;background:rgba(15,23,42,0.92);">
+          <div class="badge" style="background:#FACC15;margin-bottom:22px;display:inline-block;">⏱️ {badge}</div>
+          <div class="heading" style="color:#FEF08A;">{heading}</div>
+          <div class="body" style="color:#FFFFFF;">{body}</div>
+          <div style="margin-top:24px;font-family:'Montserrat',sans-serif;font-weight:800;font-size:28px;color:#34D399;">👇 COMMENT A OR B BELOW!</div>
+        </div>"""
     else:
         main_block = f"""
         <div class="hack-card" style="border:3px solid {sec_accent};box-shadow:0 0 48px {sec_accent}44;">
@@ -407,7 +415,7 @@ def build_overlay_png(idx, total, title, slide, theme_cfg, layout, out_png):
       {main_block}
       <div class="dots">{dots}</div>
     </div>
-    <div class="footer">@UPSC_PCS_Auto &bull; Save &amp; Follow</div>
+    <div class="footer">📲 Telegram: t.me/UPSC_PCS_Auto &bull; Daily PDFs &amp; PYQs</div>
   </div>
 </body>
 </html>"""

@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import urllib.parse
 import wave
 import numpy as np
 import requests
@@ -47,17 +46,30 @@ def smart_crop_16_9(img, tw=W, th=H):
         img = img.crop((0, top, iw, min(ih, top + new_h)))
     img = img.resize((tw, th), Image.Resampling.LANCZOS)
     img = ImageEnhance.Contrast(img).enhance(1.12)
-    img = ImageEnhance.Color(img).enhance(1.15)
+    img = ImageEnhance.Color(img).enhance(1.16)
     return img
 
 
-def apply_widescreen_vignette(img):
+def apply_layout_vignette(img, layout):
+    """Directional vignette: keep the open visual showcase bright and clear."""
     grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(grad)
-    # Darken left side & bottom slightly for crisp readable widescreen typography, keep right side bright
-    for x in range(W):
-        a = int(175 - 105 * (x / W) ** 0.9)
-        draw.line([(x, 0), (x, H)], fill=(6, 10, 20, max(55, min(195, a))))
+    if layout == "intro":
+        for y in range(H):
+            a = int(45 + 165 * (y / H) ** 1.5)
+            draw.line([(0, y), (W, y)], fill=(6, 10, 20, min(215, a)))
+    elif layout == "split_left":
+        for x in range(W):
+            a = int(195 - 155 * (x / W) ** 0.85)
+            draw.line([(x, 0), (x, H)], fill=(6, 10, 20, max(30, min(205, a))))
+    elif layout == "split_right":
+        for x in range(W):
+            a = int(40 + 160 * (x / W) ** 1.1)
+            draw.line([(x, 0), (x, H)], fill=(6, 10, 20, max(30, min(205, a))))
+    else:
+        for y in range(H):
+            a = int(120 + 95 * abs(y - H * 0.5) / (H * 0.5))
+            draw.line([(0, y), (W, y)], fill=(6, 10, 20, min(215, a)))
     return Image.alpha_composite(img.convert("RGBA"), grad).convert("RGB")
 
 
@@ -97,7 +109,7 @@ def fetch_wikimedia_photo(query, used_urls):
                 headers=headers,
                 params={
                     "action": "query", "generator": "search", "gsrnamespace": 6,
-                    "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": 10,
+                    "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": 12,
                     "prop": "imageinfo", "iiprop": "url|mime|dimensions", "iiurlwidth": 1600, "format": "json",
                 },
                 timeout=15,
@@ -133,24 +145,31 @@ def build_procedural_bg_16_9(theme_cfg, idx):
     return img
 
 
-def prepare_chapter_bg(idx, title, ch, theme_cfg, used_urls):
-    query = ch.get("visual_query") or f"{ch.get('heading', '')} {title}".strip()
-    out_bg = f"long_bg_{idx}.png"
-    ai_prompt = (
-        f"Ultra-detailed 16:9 widescreen documentary photography/illustration of {query}, "
-        f"context: {title}, dramatic cinematic lighting, editorial style, strictly no text, no watermark"
-    )
-    img = fetch_gemini_art_16_9(ai_prompt)
-    if not img:
-        img = fetch_wikimedia_photo(query, used_urls)
-    if not img:
-        img = build_procedural_bg_16_9(theme_cfg, idx)
-    img = apply_widescreen_vignette(smart_crop_16_9(img))
-    img.save(out_bg)
-    return out_bg
+def fetch_dual_chapter_bgs(idx, title, ch, theme_cfg, layout, used_urls):
+    """Fetch 2 distinct visuals per chapter so the screen changes dynamically mid-chapter."""
+    q1 = ch.get("visual_query") or f"{ch.get('heading', '')} {title}".strip()
+    q2 = f"{ch.get('heading', '')} India documentary"
+    bgs = []
+    for sub_idx, q in enumerate([q1, q2]):
+        out_bg = f"long_bg_{idx}_{sub_idx}.png"
+        ai_prompt = (
+            f"Ultra-detailed 16:9 widescreen documentary photography/illustration of {q}, "
+            f"context: {title}, dramatic cinematic lighting, editorial style, strictly no text, no watermark"
+        )
+        img = fetch_gemini_art_16_9(ai_prompt) if sub_idx == 0 else None
+        if not img:
+            img = fetch_wikimedia_photo(q, used_urls)
+        if not img and sub_idx == 1:
+            img = fetch_gemini_art_16_9(ai_prompt)
+        if not img:
+            img = build_procedural_bg_16_9(theme_cfg, idx * 2 + sub_idx)
+        img = apply_layout_vignette(smart_crop_16_9(img), layout)
+        img.save(out_bg)
+        bgs.append(out_bg)
+    return bgs
 
 
-def build_chapter_overlay(idx, total, title, ch, theme_cfg, out_png):
+def build_chapter_overlay(idx, total, title, ch, theme_cfg, layout, out_png):
     chrome = find_chrome()
     accent = ch.get("accent") or theme_cfg["primary"]
     sec = theme_cfg["secondary"]
@@ -159,6 +178,35 @@ def build_chapter_overlay(idx, total, title, ch, theme_cfg, out_png):
     points = ch.get("points") or [ch.get("body", "")]
     pts_html = "".join(f'<li>{html.escape(str(p))}</li>' for p in points[:4])
     title_clean = html.escape(title)
+
+    if layout == "intro":
+        body_html = f"""
+        <div class="intro-stage">
+          <div class="badge" style="background:{accent};">{badge}</div>
+          <div class="intro-title">{heading}</div>
+          <div class="intro-sub">{html.escape(str(points[0]) if points else title)}</div>
+        </div>"""
+    elif layout == "split_left":
+        body_html = f"""
+        <div class="split-panel left-panel" style="border-left:10px solid {accent};">
+          <div class="badge" style="background:{accent};">{badge}</div>
+          <div class="heading">{heading}</div>
+          <ul>{pts_html}</ul>
+        </div>"""
+    elif layout == "split_right":
+        body_html = f"""
+        <div class="split-panel right-panel" style="border-right:10px solid {sec};">
+          <div class="badge" style="background:{sec};">{badge}</div>
+          <div class="heading">{heading}</div>
+          <ul>{pts_html}</ul>
+        </div>"""
+    else:
+        body_html = f"""
+        <div class="recap-panel" style="border:3px solid {sec};box-shadow:0 0 50px {sec}44;">
+          <div class="badge" style="background:{sec};">★ {badge}</div>
+          <div class="heading">{heading}</div>
+          <ul>{pts_html}</ul>
+        </div>"""
 
     page_html = f"""<!DOCTYPE html>
 <html>
@@ -172,7 +220,7 @@ def build_chapter_overlay(idx, total, title, ch, theme_cfg, out_png):
     font-family: 'Inter', 'Liberation Sans', sans-serif; color: #fff; overflow: hidden;
   }}
   .wrap {{
-    width: 100%; height: 100%; padding: 64px 86px 110px;
+    width: 100%; height: 100%; padding: 54px 78px 104px;
     display: flex; flex-direction: column; justify-content: space-between;
   }}
   .top {{ display: flex; justify-content: space-between; align-items: center; }}
@@ -182,34 +230,47 @@ def build_chapter_overlay(idx, total, title, ch, theme_cfg, out_png):
     letter-spacing: 2px; padding: 10px 24px; border-radius: 999px;
   }}
   .chap-num {{
-    font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 24px; color: #CBD5E1;
-    background: rgba(15,23,42,0.75); padding: 10px 22px; border-radius: 999px;
+    font-family: 'Montserrat', sans-serif; font-weight: 800; font-size: 22px; color: #CBD5E1;
+    background: rgba(15,23,42,0.78); padding: 10px 22px; border-radius: 999px;
   }}
-  .panel {{
-    max-width: 1120px; background: rgba(10, 15, 28, 0.84);
-    border-left: 10px solid {accent}; border-radius: 24px;
-    padding: 44px 52px; box-shadow: 0 24px 60px rgba(0,0,0,0.72);
+  .intro-stage {{ margin-top: auto; margin-bottom: 40px; max-width: 1320px; }}
+  .intro-title {{
+    font-family: 'Montserrat', sans-serif; font-weight: 900; font-size: 72px;
+    line-height: 1.08; color: #FFFFFF; text-shadow: 0 8px 30px rgba(0,0,0,0.95); margin-bottom: 22px;
+  }}
+  .intro-sub {{
+    font-size: 34px; font-weight: 600; color: #E2E8F0;
+    background: rgba(10, 15, 28, 0.80); padding: 20px 30px; border-radius: 16px;
+    border-left: 8px solid {sec}; display: inline-block;
+  }}
+  .split-panel {{
+    width: 960px; background: rgba(10, 15, 28, 0.88);
+    border-radius: 24px; padding: 40px 48px; box-shadow: 0 24px 60px rgba(0,0,0,0.75);
+  }}
+  .left-panel {{ align-self: flex-start; }}
+  .right-panel {{ align-self: flex-end; }}
+  .recap-panel {{
+    width: 1280px; align-self: center; background: rgba(10, 18, 28, 0.90);
+    border-radius: 28px; padding: 42px 52px;
   }}
   .badge {{
-    display: inline-block; background: {accent}; color: #090D16;
-    font-family: 'Montserrat', sans-serif; font-weight: 900; font-size: 22px;
-    letter-spacing: 1.5px; padding: 8px 22px; border-radius: 10px; margin-bottom: 18px;
+    display: inline-block; color: #090D16; font-family: 'Montserrat', sans-serif;
+    font-weight: 900; font-size: 22px; letter-spacing: 1.5px;
+    padding: 8px 22px; border-radius: 10px; margin-bottom: 18px;
   }}
   .heading {{
-    font-family: 'Montserrat', sans-serif; font-weight: 900; font-size: 52px;
-    line-height: 1.15; color: #FFFFFF; margin-bottom: 24px;
+    font-family: 'Montserrat', sans-serif; font-weight: 900; font-size: 46px;
+    line-height: 1.15; color: #FFFFFF; margin-bottom: 22px;
   }}
   ul {{ list-style: none; display: flex; flex-direction: column; gap: 16px; }}
   li {{
-    font-size: 32px; line-height: 1.35; font-weight: 600; color: #E2E8F0;
-    padding-left: 34px; position: relative;
+    font-size: 30px; line-height: 1.35; font-weight: 600; color: #E2E8F0;
+    padding-left: 32px; position: relative;
   }}
-  li::before {{
-    content: "▸"; position: absolute; left: 0; color: {sec}; font-size: 32px;
-  }}
+  li::before {{ content: "▸"; position: absolute; left: 0; color: {sec}; font-size: 30px; }}
   .footer {{
     display: flex; justify-content: space-between; align-items: center;
-    font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 22px; color: #CBD5E1;
+    font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 20px; color: #CBD5E1;
   }}
 </style>
 </head>
@@ -219,11 +280,7 @@ def build_chapter_overlay(idx, total, title, ch, theme_cfg, out_png):
       <span class="brand">UPSC &amp; STATE PCS DEEP DIVE</span>
       <span class="chap-num">CHAPTER {idx+1} OF {total}</span>
     </div>
-    <div class="panel">
-      <div class="badge">{badge}</div>
-      <div class="heading">{heading}</div>
-      <ul>{pts_html}</ul>
-    </div>
+    {body_html}
     <div class="footer">
       <span>{title_clean}</span>
       <span>📲 Free PDFs: t.me/UPSC_PCS_Auto</span>
@@ -259,7 +316,7 @@ def build_thumbnail(title, hook, theme_cfg, bg_path, out_jpg="thumbnail.jpg"):
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
     width: 1280px; height: 720px; overflow: hidden;
-    background: linear-gradient(90deg, rgba(6,10,20,0.94) 0%, rgba(6,10,20,0.72) 58%, rgba(6,10,20,0.28) 100%), url('file://{os.path.abspath("thumb_bg.png")}') center/cover no-repeat;
+    background: linear-gradient(90deg, rgba(6,10,20,0.95) 0%, rgba(6,10,20,0.74) 56%, rgba(6,10,20,0.22) 100%), url('file://{os.path.abspath("thumb_bg.png")}') center/cover no-repeat;
     font-family: 'Montserrat', sans-serif; color: #fff;
     padding: 58px 64px; display: flex; flex-direction: column; justify-content: space-between;
   }}
@@ -269,7 +326,7 @@ def build_thumbnail(title, hook, theme_cfg, bg_path, out_jpg="thumbnail.jpg"):
   }}
   .main {{ max-width: 820px; }}
   .title {{ font-size: 66px; font-weight: 900; line-height: 1.08; color: #FFFFFF; text-shadow: 0 8px 28px rgba(0,0,0,0.9); margin-bottom: 22px; }}
-  .hook {{ font-size: 34px; font-weight: 800; color: {sec}; background: rgba(15,23,42,0.85); display: inline-block; padding: 14px 26px; border-radius: 14px; border-left: 8px solid {sec}; }}
+  .hook {{ font-size: 34px; font-weight: 800; color: {sec}; background: rgba(15,23,42,0.86); display: inline-block; padding: 14px 26px; border-radius: 14px; border-left: 8px solid {sec}; }}
   .foot {{ font-size: 24px; font-weight: 800; color: #CBD5E1; }}
 </style>
 </head>
@@ -362,6 +419,36 @@ def generate_chapter_voice(text, title, idx, out_wav):
     subprocess.run(["ffmpeg", "-y", "-i", f"long_v_{idx}.mp3", out_wav], check=True)
 
 
+def synthesize_long_sfx(duration_sec, transition_times):
+    sr = 24000
+    n_samples = int((duration_sec + 1.0) * sr)
+    sfx = np.zeros(n_samples, dtype=np.float32)
+    rng = np.random.default_rng(7)
+    whoosh_len = int(0.36 * sr)
+    wt = np.linspace(0, 1, whoosh_len, dtype=np.float32)
+    whoosh_env = np.sin(np.pi * wt) ** 2
+    kernel = np.ones(20, dtype=np.float32) / 20.0
+    whoosh = np.convolve(rng.normal(0, 1, whoosh_len).astype(np.float32), kernel, mode="same") * whoosh_env * 0.34
+
+    ding_len = int(0.7 * sr)
+    dt = np.linspace(0, 0.7, ding_len, dtype=np.float32)
+    ding = (np.sin(2 * np.pi * 660 * dt) + 0.4 * np.sin(2 * np.pi * 990 * dt)) * np.exp(-5.5 * dt) * 0.14
+
+    for ts in transition_times:
+        idx = int(max(0, ts - 0.15) * sr)
+        end = min(n_samples, idx + whoosh_len)
+        sfx[idx:end] += whoosh[:end - idx]
+        d_end = min(n_samples, idx + ding_len)
+        sfx[idx:d_end] += ding[:d_end - idx]
+
+    pcm = np.clip(sfx * 32767, -32767, 32767).astype(np.int16)
+    with wave.open("long_sfx.wav", "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
 def get_duration(path):
     return float(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -370,9 +457,47 @@ def get_duration(path):
 
 
 def fmt_ts(sec):
-    m = int(sec // 60)
-    s = int(sec % 60)
-    return f"{m:02d}:{s:02d}"
+    return f"{int(sec // 60):02d}:{int(sec % 60):02d}"
+
+
+def fmt_ass_time(sec):
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def build_long_subtitles_ass(chapters, seg_durations, out_ass):
+    header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,Montserrat,40,&H00FFFFFF,&H0000D7FF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,3,2,2,120,120,46,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines = [header]
+    cur_t = 0.0
+    for ch, sd in zip(chapters, seg_durations):
+        words = re.findall(r"\S+", ch.get("narration", ""))
+        if not words:
+            cur_t += sd
+            continue
+        spoken = max(1.0, sd - 0.45)
+        chunks = [" ".join(words[i:i+9]) for i in range(0, len(words), 9)]
+        sec_per_word = spoken / len(words)
+        t_pos = cur_t
+        for chunk in chunks:
+            cdur = len(chunk.split()) * sec_per_word
+            lines.append(f"Dialogue: 0,{fmt_ass_time(t_pos)},{fmt_ass_time(t_pos + cdur)},Sub,,0,0,0,,{chunk}\n")
+            t_pos += cdur
+        cur_t += sd
+    with open(out_ass, "w", encoding="utf-8") as f:
+        f.writelines(lines)
 
 
 def main():
@@ -420,28 +545,36 @@ def main():
     used_urls = set()
     clip_paths = []
     first_bg = None
+    n = len(chapters)
+
     for i, ch in enumerate(chapters):
-        clip_dur = seg_durations[i] + (fade if i < len(chapters) - 1 else 0.0)
-        bg = prepare_chapter_bg(i, title, ch, theme_cfg, used_urls)
+        layout = "intro" if i == 0 else ("recap" if i == n - 1 else ("split_left" if i % 2 == 1 else "split_right"))
+        clip_dur = seg_durations[i] + (fade if i < n - 1 else 0.0)
+        half = clip_dur / 2.0
+        bgs = fetch_dual_chapter_bgs(i, title, ch, theme_cfg, layout, used_urls)
         if i == 0:
-            first_bg = bg
+            first_bg = bgs[0]
         ov = f"long_ov_{i}.png"
         clip = f"long_clip_{i}.mp4"
-        build_chapter_overlay(i, len(chapters), title, ch, theme_cfg, ov)
-        frames = int(clip_dur * FPS) + 2
+        build_chapter_overlay(i, n, title, ch, theme_cfg, layout, ov)
+
+        f1 = int((half + 0.5) * FPS) + 2
+        f2 = int((half + 0.5) * FPS) + 2
+        # 2 alternating sub-scenes per chapter cross-faded mid-chapter + animated editorial panel slide-in
         subprocess.run([
-            "ffmpeg", "-y", "-loop", "1", "-i", bg, "-loop", "1", "-i", ov,
+            "ffmpeg", "-y", "-loop", "1", "-i", bgs[0], "-loop", "1", "-i", bgs[1], "-loop", "1", "-i", ov,
             "-filter_complex",
-            f"[0:v]scale=2160:-1,zoompan=z='min(zoom+0.0005,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS}[bg];"
-            f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.45:alpha=1[ov];"
-            f"[bg][ov]overlay=0:'max(0,60*(1-min(t/0.50,1)))':shortest=1,format=yuv420p[v]",
+            f"[0:v]scale=2160:-1,zoompan=z='min(zoom+0.0005,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f1}:s={W}x{H}:fps={FPS}[b1];"
+            f"[1:v]scale=2160:-1,zoompan=z='1.06':x='min(iw-iw/zoom,on*0.6)':y='ih/2-(ih/zoom/2)':d={f2}:s={W}x{H}:fps={FPS}[b2];"
+            f"[b1][b2]xfade=transition=fade:duration=0.8:offset={max(1.0, half-0.4):.2f}[bg];"
+            f"[2:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.45:alpha=1[ov];"
+            f"[bg][ov]overlay=0:'max(0,55*(1-min(t/0.50,1)))':shortest=1,format=yuv420p[v]",
             "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", clip
         ], check=True)
         clip_paths.append(clip)
 
     build_thumbnail(title, hook, theme_cfg, first_bg, "thumbnail.jpg")
-
     with open("chapters_meta.json", "w", encoding="utf-8") as f:
         json.dump({"chapters_text": "\n".join(chapter_timestamps)}, f)
 
@@ -450,24 +583,32 @@ def main():
         inputs.extend(["-i", c])
 
     filter_parts = []
+    transition_times = []
     last_label = "[0:v]"
     offset = seg_durations[0]
-    for i in range(1, len(chapters)):
-        out_label = f"[v{i}]" if i < len(chapters) - 1 else "[vcat]"
-        filter_parts.append(f"{last_label}[{i}:v]xfade=transition=fade:duration={fade}:offset={offset:.2f}{out_label}")
+    transitions = ["fade", "smoothleft", "wipeleft", "fade"]
+    for i in range(1, n):
+        transition_times.append(offset)
+        out_label = f"[v{i}]" if i < n - 1 else "[vcat]"
+        tr = transitions[(i - 1) % len(transitions)]
+        filter_parts.append(f"{last_label}[{i}:v]xfade=transition={tr}:duration={fade}:offset={offset:.2f}{out_label}")
         last_label = out_label
         offset += seg_durations[i]
 
-    n = len(chapters)
+    build_long_subtitles_ass(chapters, seg_durations, "long_subs.ass")
     pcolor = theme_cfg["secondary"]
-    filter_parts.append(f"{last_label}drawbox=x=0:y=0:w='iw*t/{dur:.2f}':h=8:color={pcolor}:t=fill[vfinal]")
+    filter_parts.append(
+        f"{last_label}drawbox=x=0:y=0:w='iw*t/{dur:.2f}':h=8:color={pcolor}:t=fill[vprog];"
+        f"[vprog]ass=long_subs.ass[vfinal]"
+    )
 
+    synthesize_long_sfx(dur, transition_times)
     if os.path.exists("bgm.mp3"):
-        audio_inputs = ["-i", "long_voice.wav", "-stream_loop", "-1", "-i", "bgm.mp3"]
-        audio_filter = f"[{n}:a]loudnorm[vo];[{n+1}:a]volume=0.08[bgm];[vo][bgm]amix=inputs=2:duration=first[afinal]"
+        audio_inputs = ["-i", "long_voice.wav", "-stream_loop", "-1", "-i", "bgm.mp3", "-i", "long_sfx.wav"]
+        audio_filter = f"[{n}:a]loudnorm[vo];[{n+1}:a]volume=0.08[bgm];[{n+2}:a]volume=0.50[sfx];[vo][bgm][sfx]amix=inputs=3:duration=first[afinal]"
     else:
-        audio_inputs = ["-i", "long_voice.wav"]
-        audio_filter = f"[{n}:a]loudnorm[afinal]"
+        audio_inputs = ["-i", "long_voice.wav", "-i", "long_sfx.wav"]
+        audio_filter = f"[{n}:a]loudnorm[vo];[{n+1}:a]volume=0.50[sfx];[vo][sfx]amix=inputs=2:duration=first[afinal]"
 
     subprocess.run([
         "ffmpeg", "-y", *inputs, *audio_inputs,
@@ -476,7 +617,7 @@ def main():
         "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "21",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "daily_long.mp4"
     ], check=True)
-    print(f"Rendered 16:9 daily_long.mp4 ({dur:.1f}s)")
+    print(f"Pro Documentary 16:9 daily_long.mp4 rendered ({dur:.1f}s)")
 
 
 if __name__ == "__main__":

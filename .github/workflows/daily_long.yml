@@ -1,0 +1,50 @@
+name: Daily UPSC PCS Long-Form YouTube Video (16:9)
+
+on:
+  workflow_dispatch:
+    inputs:
+      payload_json:
+        description: "JSON payload from Google Apps Script"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-long:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg, eSpeak-NG, Fonts & Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core fonts-liberation
+
+      - name: Install Python dependencies
+        run: |
+          pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
+
+      - name: Render 16:9 Long-Form Video & 1280x720 Thumbnail
+        env:
+          PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: python render_long.py
+
+      - name: Upload 16:9 Video + Thumbnail to YouTube & Notify Telegram
+        env:
+          PAYLOAD_JSON: ${{ github.event.inputs.payload_json }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python upload_long.py

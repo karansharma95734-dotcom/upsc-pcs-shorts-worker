@@ -169,8 +169,11 @@ def upload_instagram_reel(payload):
 
     caption = payload.get("caption", "#UPSC #PunjabPCS #Reels")
     try:
+        me_res = requests.get(f"https://graph.facebook.com/v22.0/me", params={"fields": "id,name", "access_token": token}, timeout=15).json()
+        ig_res = requests.get(f"https://graph.facebook.com/v22.0/{ig_id}", params={"fields": "id,username", "access_token": token}, timeout=15).json()
+        print("IG token /me check:", me_res, "| IG account check:", ig_res)
         q_res = requests.get(
-            f"https://graph.facebook.com/v21.0/{ig_id}/content_publishing_limit",
+            f"https://graph.facebook.com/v22.0/{ig_id}/content_publishing_limit",
             params={"fields": "config,quota_usage", "access_token": token},
             timeout=15,
         ).json()
@@ -183,7 +186,7 @@ def upload_instagram_reel(payload):
     if os.path.exists("daily_short.mp4"):
         file_size = os.path.getsize("daily_short.mp4")
         r_init = requests.post(
-            f"https://graph.facebook.com/v21.0/{ig_id}/media",
+            f"https://graph.facebook.com/v22.0/{ig_id}/media",
             data={
                 "media_type": "REELS",
                 "upload_type": "resumable",
@@ -218,7 +221,7 @@ def upload_instagram_reel(payload):
     # Fallback: URL-based upload
     if not cid and video_url:
         for c_try in range(3):
-            r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
+            r1 = requests.post(f"https://graph.facebook.com/v22.0/{ig_id}/media", data={
                 "media_type": "REELS",
                 "video_url": video_url,
                 "caption": caption,
@@ -239,7 +242,7 @@ def upload_instagram_reel(payload):
     for attempt in range(36):
         time.sleep(5)
         st = requests.get(
-            f"https://graph.facebook.com/v21.0/{cid}",
+            f"https://graph.facebook.com/v22.0/{cid}",
             params={"fields": "status_code,status", "access_token": token},
             timeout=30
         ).json()
@@ -259,7 +262,7 @@ def upload_instagram_reel(payload):
     time.sleep(3)
     pub = {}
     for pub_try in range(4):
-        pub = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media_publish", data={
+        pub = requests.post(f"https://graph.facebook.com/v22.0/{ig_id}/media_publish", data={
             "creation_id": cid,
             "access_token": token
         }, timeout=30).json()

@@ -26,11 +26,12 @@ jobs:
       - name: Install FFmpeg, eSpeak-NG, Fonts & Chromium
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core fonts-liberation libcairo2-dev libpango1.0-dev pkg-config
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core fonts-liberation
 
       - name: Install Python dependencies
         run: |
-          pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib manim
+          pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib playwright
+          playwright install chromium
 
       - name: Render Cinematic V4 1080x1920 Short MP4
         env:

@@ -103,23 +103,41 @@ def upload_instagram_reel(payload):
         print("IG Reel container error:", r1)
         return None
 
-    for _ in range(18):
+    finished = False
+    for attempt in range(36):
         time.sleep(5)
         st = requests.get(
             f"https://graph.facebook.com/v21.0/{cid}",
-            params={"fields": "status_code", "access_token": token}
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=30
         ).json()
         code = st.get("status_code")
         if code == "FINISHED":
+            finished = True
             break
         if code == "ERROR":
             print("IG Reel processing error:", st)
             return None
+        if attempt % 6 == 5:
+            print(f"Waiting for IG Reel processing ({(attempt + 1) * 5}s): {code}")
 
-    pub = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media_publish", data={
-        "creation_id": cid,
-        "access_token": token
-    }).json()
+    if not finished:
+        print("IG Reel container did not reach FINISHED within 180s; attempting publish anyway.")
+
+    time.sleep(3)
+    pub = {}
+    for pub_try in range(4):
+        pub = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media_publish", data={
+            "creation_id": cid,
+            "access_token": token
+        }, timeout=30).json()
+        err = pub.get("error") or {}
+        if err.get("code") == 9007 or err.get("error_subcode") == 2207027:
+            print(f"IG Reel still settling (attempt {pub_try + 1}/4), retrying in 10s...")
+            time.sleep(10)
+            continue
+        break
+
     print("Published IG Reel:", pub)
     return pub.get("id")
 

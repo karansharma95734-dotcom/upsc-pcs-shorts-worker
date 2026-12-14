@@ -206,13 +206,13 @@ def upload_instagram_reel(payload):
                         "Authorization": f"OAuth {token}",
                         "offset": "0",
                         "file_size": str(file_size),
-                        "Content-Type": "application/octet-stream",
                     },
                     data=vf.read(),
                     timeout=180,
                 ).json()
             print("IG Resumable upload response:", up_res)
-            if not up_res.get("success", True) and up_res.get("error"):
+            if up_res.get("success") is not True:
+                print("IG Resumable upload did not succeed; falling back to video_url.")
                 cid = None
         else:
             print("IG Resumable init failed, falling back to video_url:", r_init)

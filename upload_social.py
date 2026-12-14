@@ -168,6 +168,15 @@ def upload_instagram_reel(payload):
         return None
 
     caption = payload.get("caption", "#UPSC #PunjabPCS #Reels")
+    try:
+        q_res = requests.get(
+            f"https://graph.facebook.com/v21.0/{ig_id}/content_publishing_limit",
+            params={"fields": "config,quota_usage", "access_token": token},
+            timeout=15,
+        ).json()
+        print("IG publishing quota check:", q_res)
+    except Exception as qe:
+        print("IG quota check skipped:", qe)
     cid = None
 
     # Primary: Direct Resumable Upload (bypasses GitHub Release CDN/redirect issues)

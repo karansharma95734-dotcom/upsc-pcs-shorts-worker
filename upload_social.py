@@ -167,14 +167,32 @@ def upload_instagram_reel(payload):
         print("Instagram credentials missing; skipping IG Reels upload.")
         return None
 
-    r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
-        "media_type": "REELS",
-        "video_url": video_url,
-        "caption": payload.get("caption", "#UPSC #PunjabPCS #Reels"),
-        "share_to_feed": "true",
-        "access_token": token
-    }).json()
-    cid = r1.get("id")
+    # Ensure GitHub Release CDN URL is live before Meta fetches it
+    for cdn_try in range(4):
+        try:
+            hr = requests.head(video_url, allow_redirects=True, timeout=15)
+            if hr.status_code == 200:
+                break
+        except Exception:
+            pass
+        time.sleep(5)
+
+    cid = None
+    r1 = {}
+    for c_try in range(3):
+        r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": payload.get("caption", "#UPSC #PunjabPCS #Reels"),
+            "share_to_feed": "true",
+            "access_token": token
+        }, timeout=30).json()
+        cid = r1.get("id")
+        if cid:
+            break
+        print(f"IG Reel container attempt {c_try + 1}/3 failed:", r1)
+        time.sleep(12)
+
     if not cid:
         print("IG Reel container error:", r1)
         return None

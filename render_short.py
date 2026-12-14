@@ -736,33 +736,32 @@ def render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, c
             raise RuntimeError(f"FFmpeg 2.5D pipe exited with {ret}")
 
 
-def _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key, fix_err=None, prev_code=None):
+def _gemini_generate_threejs_code(idx, title, slide, clip_dur, api_key, fix_err=None, prev_code=None):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     if fix_err and prev_code:
         prompt = (
-            "Fix this vertical 9:16 Manim Community Edition Python script so it runs without errors.\n"
-            "Rules: Use ONLY Text() (never Tex/MathTex), keep all elements inside x in [-3.6, 3.6], y in [-5.8, 5.2], "
-            "and total animation duration ~" + f"{clip_dur:.1f}s.\n"
-            "Return ONLY raw Python code (no markdown fences).\n\nERROR:\n" + fix_err[:1200] + "\n\nCODE:\n" + prev_code
+            "Fix this Three.js JavaScript scene code so it runs with zero errors.\n"
+            "Return ONLY raw JS defining window.buildScene() and window.updateScene(t, dur). No markdown fences.\n\n"
+            f"ERROR:\n{fix_err[:1000]}\n\nCODE:\n{prev_code}"
         )
     else:
         slide_json = json.dumps(slide, ensure_ascii=False)
         prompt = (
-            "You are a 3Blue1Brown / Vox motion-graphics director using Manim Community Edition (Python).\n"
-            f"Write a self-contained vertical 9:16 Manim script for Slide {idx+1} of a UPSC/PCS Prelims video.\n"
-            f"Topic: {title}\nSlide data: {slide_json}\nTarget duration: {clip_dur:.2f} seconds.\n\n"
-            "STRICT REQUIREMENTS:\n"
-            "1. Start with:\n"
-            "from manim import *\n"
-            "config.frame_width = 9\nconfig.frame_height = 16\n"
-            "config.pixel_width = 1080\nconfig.pixel_height = 1920\nconfig.frame_rate = 30\n"
-            "config.background_color = '#0A0F1E'\n"
-            "2. Define `class AutoScene(Scene):` with `def construct(self):`.\n"
-            "3. Use ONLY `Text(...)` (NEVER `Tex` or `MathTex` — no LaTeX!). Wrap text lines cleanly (`\\n`) so nothing overflows `width=7.4`.\n"
-            "4. Visually ANIMATE the concept step-by-step (diagrams, arrows `GrowArrow`, flowcharts, side-by-side comparison boxes, `Create`, `Write`, `Indicate`, `Transform`, `FadeIn`, `Dot` moving along paths) — NOT static paragraphs.\n"
-            "5. Leave top y > 5.5 and bottom y < -5.8 empty for the channel title and captions (keep your visuals inside x in [-3.7, 3.7], y in [-5.4, 5.0]).\n"
-            f"6. Ensure total animation + `self.wait(...)` sums to approximately {clip_dur:.2f} seconds.\n"
-            "7. Return ONLY valid Python code, no markdown fences."
+            "You are a 2.5D/3D educational motion-graphics director (Rick's Clips / Vox / CGP Grey style) using Three.js.\n"
+            f"Write ONLY the JavaScript functions `window.buildScene()` and `window.updateScene(t, dur)` for Slide {idx+1} of a UPSC/PCS Prelims Short.\n"
+            f"Topic: {title}\nSlide: {slide_json}\nDuration: {clip_dur:.2f}s.\n\n"
+            "AVAILABLE GLOBALS IN TEMPLATE:\n"
+            "- `THREE`, `scene`, `camera` (positioned at (0, 2.2, 9.5) looking at (0, 1.0, 0))\n"
+            "- `makeStickman(hexColor, hasGlasses)` -> Group with `.head`, `.leftArm`, `.rightArm`, `.leftLeg`, `.rightLeg`\n"
+            "- `makeLabelSprite(text, bgHex, textHex, fontSize)` -> crisp 3D billboard Sprite (keep text <= 28 chars, use \\n for 2 lines)\n"
+            "- `makeBoxPillar(w, h, d, hexColor)` -> 3D beveled/outlined pillar Mesh\n"
+            "- `makeArrow3D(fromVec3, toVec3, hexColor)` -> 3D glowing arrow Group\n"
+            "- `makeGlobe(radius, hexColor)` -> 3D Earth wireframe + core Group\n\n"
+            "RULES:\n"
+            "1. Create a rich, visual 2.5D/3D scene (stickmen acting/pointing, pillars rising, arrows connecting, globes spinning, or comparison stages) — NOT static text walls.\n"
+            "2. Keep all objects within x in [-3.4, 3.4], y in [0.0, 4.4], z in [-2.5, 2.5] so they stay centered between top title and bottom captions.\n"
+            "3. Animate smoothly in `window.updateScene(t, dur)` as `t` goes from 0 to `dur` (move camera gently, animate stickman limbs/walking, scale/lift pillars, pulse highlights).\n"
+            "4. Return ONLY valid JavaScript (no <script> tags, no markdown fences)."
         )
 
     r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=45)
@@ -772,10 +771,155 @@ def _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key, fix_err=No
     parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
     code = "".join(p.get("text", "") for p in parts).strip()
     code = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", code, flags=re.MULTILINE).strip()
-    return code if "class AutoScene" in code else None
+    return code if ("buildScene" in code and "updateScene" in code) else None
 
 
-def _build_manim_hud_png(idx, total, title, theme_cfg, out_png):
+def _build_threejs_html(js_user_code, clip_dur):
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ margin: 0; padding: 0; }}
+  html, body {{ width: 720px; height: 1280px; overflow: hidden; background: #070B19; }}
+  canvas {{ display: block; width: 720px; height: 1280px; }}
+</style>
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+</head>
+<body>
+<script>
+const W = 720, H = 1280;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070b19);
+scene.fog = new THREE.FogExp2(0x070b19, 0.045);
+
+const camera = new THREE.PerspectiveCamera(46, W / H, 0.1, 100);
+camera.position.set(0, 2.2, 9.5);
+camera.lookAt(0, 1.1, 0);
+
+const renderer = new THREE.WebGLRenderer({{ antialias: true, preserveDrawingBuffer: true }});
+renderer.setSize(W, H);
+renderer.setPixelRatio(1);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const dirLight = new THREE.DirectionalLight(0xfff4d6, 1.35);
+dirLight.position.set(5, 10, 7);
+scene.add(dirLight);
+const rimLight = new THREE.PointLight(0x38bdf8, 1.4, 25);
+rimLight.position.set(-5, 4, -4);
+scene.add(rimLight);
+
+const grid = new THREE.GridHelper(28, 28, 0x3b82f6, 0x1e293b);
+grid.position.y = 0;
+scene.add(grid);
+
+function makeBoxPillar(w, h, d, hexColor) {{
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const mat = new THREE.MeshStandardMaterial({{ color: hexColor, roughness: 0.35, metalness: 0.15 }});
+  const mesh = new THREE.Mesh(geo, mat);
+  const edges = new THREE.EdgesGeometry(geo);
+  const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({{ color: 0xffffff, transparent: true, opacity: 0.45 }}));
+  mesh.add(line);
+  return mesh;
+}}
+
+function makeStickman(hexColor, hasGlasses) {{
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({{ color: hexColor, roughness: 0.4 }});
+  const outlineMat = new THREE.MeshBasicMaterial({{ color: 0x0f172a }});
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 18, 18), mat);
+  head.position.y = 1.65;
+  g.add(head);
+  if (hasGlasses) {{
+    const gl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.12), outlineMat);
+    gl.position.set(0, 1.67, 0.28);
+    g.add(gl);
+  }}
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.78, 12), mat);
+  torso.position.y = 0.96;
+  g.add(torso);
+  function limb(x, y, len) {{
+    const p = new THREE.Group();
+    p.position.set(x, y, 0);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, len, 10), mat);
+    m.position.y = -len / 2;
+    p.add(m);
+    g.add(p);
+    return p;
+  }}
+  g.head = head;
+  g.leftArm = limb(-0.22, 1.28, 0.56);
+  g.rightArm = limb(0.22, 1.28, 0.56);
+  g.leftLeg = limb(-0.12, 0.58, 0.58);
+  g.rightLeg = limb(0.12, 0.58, 0.58);
+  return g;
+}}
+
+function makeLabelSprite(text, bgHex, textHex, fontSize) {{
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 192;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = bgHex || "#0f172a";
+  ctx.strokeStyle = "#facc15";
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.roundRect(12, 12, 616, 168, 28);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = textHex || "#ffffff";
+  ctx.font = "bold " + (fontSize || 38) + "px Arial, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const lines = String(text || "").split("\n").slice(0, 3);
+  const lh = (fontSize || 38) * 1.18;
+  const sy = 96 - ((lines.length - 1) * lh) / 2;
+  lines.forEach((ln, idx) => ctx.fillText(ln, 320, sy + idx * lh, 580));
+  const tex = new THREE.CanvasTexture(canvas);
+  const mat = new THREE.SpriteMaterial({{ map: tex, transparent: true }});
+  const sp = new THREE.Sprite(mat);
+  sp.scale.set(3.4, 1.02, 1);
+  return sp;
+}}
+
+function makeArrow3D(fromVec, toVec, hexColor) {{
+  const dir = new THREE.Vector3().subVectors(toVec, fromVec);
+  const len = Math.max(0.1, dir.length());
+  return new THREE.ArrowHelper(dir.normalize(), fromVec, len, hexColor || 0xfacc15, 0.32, 0.18);
+}}
+
+function makeGlobe(radius, hexColor) {{
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(radius || 1.1, 24, 24),
+    new THREE.MeshStandardMaterial({{ color: 0x0f2942, roughness: 0.6 }})
+  );
+  const wire = new THREE.Mesh(
+    new THREE.SphereGeometry((radius || 1.1) * 1.02, 18, 18),
+    new THREE.MeshBasicMaterial({{ color: hexColor || 0x38bdf8, wireframe: true }})
+  );
+  g.add(core);
+  g.add(wire);
+  return g;
+}}
+
+{js_user_code}
+
+window.buildScene();
+window.__renderAt = function(t) {{
+  window.updateScene(t, {clip_dur:.3f});
+  renderer.render(scene, camera);
+}};
+window.__renderAt(0);
+window.__threeReady = true;
+</script>
+</body>
+</html>"""
+
+
+def _build_hud_overlay_png(idx, total, title, theme_cfg, out_png):
     from PIL import ImageFont
     accent_rgb = _hex_to_rgb(theme_cfg["primary"])
     sec_rgb = _hex_to_rgb(theme_cfg["secondary"])
@@ -786,7 +930,7 @@ def _build_manim_hud_png(idx, total, title, theme_cfg, out_png):
     hud = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     hd = ImageDraw.Draw(hud)
     hd.rounded_rectangle((W // 2 - 250, 74, W // 2 + 250, 126), radius=26, fill=(15, 23, 42, 220), outline=sec_rgb + (255,), width=2)
-    hd.text((W // 2, 100), "ANIMATED EXPLAINER • UPSC & PCS", font=f_lbl, fill=sec_rgb + (255,), anchor="mm")
+    hd.text((W // 2, 100), "3D VISUAL EXPLAINER • UPSC & PCS", font=f_lbl, fill=sec_rgb + (255,), anchor="mm")
     ty = 152
     for ln in _wrap_text(hd, title.replace("#Shorts", "").strip(), f_title, W - 120)[:2]:
         hd.text((W // 2 + 2, ty + 3), ln, font=f_title, fill=(0, 0, 0, 210), anchor="ma")
@@ -803,66 +947,97 @@ def _build_manim_hud_png(idx, total, title, theme_cfg, out_png):
     hud.save(out_png)
 
 
-def render_manim_scene_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip):
+def render_threejs_25d_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    manim_bin = shutil.which("manim")
-    if not api_key or not manim_bin:
-        print(f"Slide {idx+1}: Manim/Gemini unavailable, using 2.5D motion fallback.")
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        print(f"Slide {idx+1}: Playwright unavailable, using 2.5D motion fallback.")
         render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip)
         return
 
-    code = _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key)
-    rendered_mp4 = None
-    for attempt in range(2):
-        if not code:
-            break
-        py_path = f"manim_scene_{idx}.py"
-        with open(py_path, "w", encoding="utf-8") as f:
-            f.write(code)
+    if not api_key:
+        render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip)
+        return
+
+    code = _gemini_generate_threejs_code(idx, title, slide, clip_dur, api_key)
+    raw_mp4 = f"three_raw_{idx}.mp4"
+    rendered_ok = False
+    fps_3d = 24
+    n_frames = max(24, int(clip_dur * fps_3d))
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"]
+        )
         try:
-            res = subprocess.run(
-                [manim_bin, "-ql", "--fps", str(FPS), "-r", f"{W},{H}", "--disable_caching", py_path, "AutoScene"],
-                capture_output=True, text=True, timeout=90
-            )
-        except subprocess.TimeoutExpired:
-            print(f"Slide {idx+1} Manim timed out; using fallback.")
-            break
-        # Locate rendered mp4 in media/videos/manim_scene_{idx}/...
-        cand_mp4 = None
-        search_root = os.path.join("media", "videos", f"manim_scene_{idx}")
-        if os.path.exists(search_root):
-            for r_dir, _, files in os.walk(search_root):
-                for fn in files:
-                    if fn.endswith(".mp4") and "partial_movie_files" not in r_dir:
-                        cand_mp4 = os.path.join(r_dir, fn)
-                        break
-        if res.returncode == 0 and cand_mp4 and os.path.exists(cand_mp4):
-            rendered_mp4 = cand_mp4
-            break
-        err_msg = (res.stderr or res.stdout or "Unknown Manim error")[-1000:]
-        print(f"Slide {idx+1} Manim attempt {attempt+1} error: {err_msg[:220]}")
-        if attempt == 0:
-            code = _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key, fix_err=err_msg, prev_code=code)
+            for attempt in range(2):
+                if not code:
+                    break
+                html_path = f"three_scene_{idx}.html"
+                with open(html_path, "w", encoding="utf-8") as f:
+                    f.write(_build_threejs_html(code, clip_dur))
 
-    if not rendered_mp4:
-        print(f"Slide {idx+1}: Manim fallback to 2.5D motion engine.")
+                errors = []
+                page = browser.new_page(viewport={"width": 720, "height": 1280})
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.goto(f"file://{os.path.abspath(html_path)}", wait_until="networkidle", timeout=30000)
+
+                ready = False
+                try:
+                    ready = page.evaluate("Boolean(window.__threeReady)")
+                    if ready:
+                        page.evaluate(f"window.__renderAt({clip_dur * 0.5:.3f})")
+                except Exception as eval_err:
+                    errors.append(str(eval_err))
+
+                if ready and not errors:
+                    proc = subprocess.Popen([
+                        "ffmpeg", "-y", "-f", "image2pipe", "-vcodec", "mjpeg",
+                        "-r", str(fps_3d), "-i", "-",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                        "-pix_fmt", "yuv420p", raw_mp4
+                    ], stdin=subprocess.PIPE)
+                    try:
+                        for f_i in range(n_frames):
+                            t = f_i / fps_3d
+                            page.evaluate(f"window.__renderAt({t:.3f})")
+                            jpg_bytes = page.screenshot(type="jpeg", quality=90)
+                            proc.stdin.write(jpg_bytes)
+                    finally:
+                        proc.stdin.close()
+                        ret = proc.wait()
+                    page.close()
+                    if ret == 0 and os.path.exists(raw_mp4):
+                        rendered_ok = True
+                        break
+
+                err_str = "; ".join(errors) or "Three.js scene did not initialize"
+                print(f"Slide {idx+1} Three.js attempt {attempt+1} error: {err_str[:220]}")
+                page.close()
+                if attempt == 0:
+                    code = _gemini_generate_threejs_code(idx, title, slide, clip_dur, api_key, fix_err=err_str, prev_code=code)
+        finally:
+            browser.close()
+
+    if not rendered_ok:
+        print(f"Slide {idx+1}: Three.js fallback to 2.5D motion engine.")
         render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip)
         return
 
-    hud_png = f"manim_hud_{idx}.png"
-    _build_manim_hud_png(idx, total, title, theme_cfg, hud_png)
-    # Pad/trim Manim clip to exact clip_dur at 30fps and overlay HUD
+    hud_png = f"three_hud_{idx}.png"
+    _build_hud_overlay_png(idx, total, title, theme_cfg, hud_png)
     subprocess.run([
-        "ffmpeg", "-y", "-i", rendered_mp4, "-loop", "1", "-i", hud_png,
+        "ffmpeg", "-y", "-i", raw_mp4, "-loop", "1", "-i", hud_png,
         "-filter_complex",
-        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=#0A0F1E,"
-        f"fps={FPS},tpad=stop_mode=clone:stop_duration=15[base];"
+        f"[0:v]scale={W}:{H}:flags=lanczos,fps={FPS},tpad=stop_mode=clone:stop_duration=10[base];"
         f"[1:v]scale={W}:{H},format=rgba[hud];"
         f"[base][hud]overlay=0:0,format=yuv420p[v]",
         "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", out_clip
     ], check=True)
-    print(f"Slide {idx+1}: Rendered custom Manim animation ({clip_dur:.1f}s)")
+    print(f"Slide {idx+1}: Rendered Three.js 3D/2.5D scene ({clip_dur:.1f}s)")
 
 
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
@@ -1144,7 +1319,7 @@ def main():
             bg_inputs = ["-loop", "1", "-i", media_path]
 
         if style == "2.5d":
-            render_manim_scene_clip(i, n, title, s, theme_cfg, media_path, clip_dur, clip)
+            render_threejs_25d_clip(i, n, title, s, theme_cfg, media_path, clip_dur, clip)
         else:
             ov = f"ov_{i}.png"
             build_overlay_png(i, n, title, s, theme_cfg, layout, ov)

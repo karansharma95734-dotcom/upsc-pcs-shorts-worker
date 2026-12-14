@@ -118,7 +118,7 @@ def upload_youtube_short(payload):
             "title": title,
             "description": desc,
             "tags": ["UPSC", "PunjabPCS", "Shorts", "IAS", "PCS", "Prelims"],
-            "categoryId": "27"  # Education
+            "categoryId": "27"
         },
         "status": {
             "privacyStatus": "public",
@@ -138,7 +138,7 @@ def upload_youtube_short(payload):
             pl_title, pl_desc = _resolve_shorts_playlist_meta(payload)
             playlist_id = _ensure_playlist_and_add_video(youtube, pl_title, pl_desc, vid_id)
         except Exception as pe:
-            print("Shorts playlist assignment skipped (ensure youtube.force-ssl scope in YT_REFRESH_TOKEN):", pe)
+            print("Shorts playlist assignment skipped:", pe)
         try:
             youtube.commentThreads().insert(
                 part="snippet",
@@ -163,38 +163,67 @@ def upload_instagram_reel(payload):
     ig_id = os.environ.get("IG_USER_ID", "").strip()
     token = os.environ.get("META_ACCESS_TOKEN", "").strip()
     video_url = os.environ.get("REEL_VIDEO_URL", "").strip()
-    if not (ig_id and token and video_url):
+    if not (ig_id and token):
         print("Instagram credentials missing; skipping IG Reels upload.")
         return None
 
-    # Ensure GitHub Release CDN URL is live before Meta fetches it
-    for cdn_try in range(4):
-        try:
-            hr = requests.head(video_url, allow_redirects=True, timeout=15)
-            if hr.status_code == 200:
-                break
-        except Exception:
-            pass
-        time.sleep(5)
-
+    caption = payload.get("caption", "#UPSC #PunjabPCS #Reels")
     cid = None
-    r1 = {}
-    for c_try in range(3):
-        r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": payload.get("caption", "#UPSC #PunjabPCS #Reels"),
-            "share_to_feed": "true",
-            "access_token": token
-        }, timeout=30).json()
-        cid = r1.get("id")
-        if cid:
-            break
-        print(f"IG Reel container attempt {c_try + 1}/3 failed:", r1)
-        time.sleep(12)
+
+    # Primary: Direct Resumable Upload (bypasses GitHub Release CDN/redirect issues)
+    if os.path.exists("daily_short.mp4"):
+        file_size = os.path.getsize("daily_short.mp4")
+        r_init = requests.post(
+            f"https://graph.facebook.com/v21.0/{ig_id}/media",
+            data={
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": token,
+            },
+            timeout=30,
+        ).json()
+        cid = r_init.get("id")
+        upload_uri = r_init.get("uri")
+        if cid and upload_uri:
+            with open("daily_short.mp4", "rb") as vf:
+                up_res = requests.post(
+                    upload_uri,
+                    headers={
+                        "Authorization": f"OAuth {token}",
+                        "offset": "0",
+                        "file_size": str(file_size),
+                        "Content-Type": "application/octet-stream",
+                    },
+                    data=vf.read(),
+                    timeout=180,
+                ).json()
+            print("IG Resumable upload response:", up_res)
+            if not up_res.get("success", True) and up_res.get("error"):
+                cid = None
+        else:
+            print("IG Resumable init failed, falling back to video_url:", r_init)
+            cid = None
+
+    # Fallback: URL-based upload
+    if not cid and video_url:
+        for c_try in range(3):
+            r1 = requests.post(f"https://graph.facebook.com/v21.0/{ig_id}/media", data={
+                "media_type": "REELS",
+                "video_url": video_url,
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": token
+            }, timeout=30).json()
+            cid = r1.get("id")
+            if cid:
+                break
+            print(f"IG Reel URL container attempt {c_try + 1}/3 failed:", r1)
+            time.sleep(10)
 
     if not cid:
-        print("IG Reel container error:", r1)
+        print("IG Reel upload failed: could not create media container.")
         return None
 
     finished = False
@@ -241,7 +270,7 @@ def notify_telegram(yt_url, ig_id, title, playlist_id=None, style="classic"):
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not (bot and chat):
         return
-    tag = " [2.5D Visual]" if str(style).lower() == "2.5d" else ""
+    tag = " [2.5D Animated]" if str(style).lower() == "2.5d" else ""
     lines = [f"🎬 <b>Daily Short Video Published{tag}:</b> {title}"]
     if yt_url:
         lines.append(f"▶️ YouTube Shorts: {yt_url}")

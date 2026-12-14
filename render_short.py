@@ -444,147 +444,296 @@ def build_overlay_png(idx, total, title, slide, theme_cfg, layout, out_png):
         raise RuntimeError("Chrome/Chromium not found for HTML overlay rendering")
 
 
-def _render_html_png(chrome, html_str, html_path, out_png):
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_str)
-    subprocess.run([
-        chrome, "--headless", "--no-sandbox", "--disable-gpu",
-        "--default-background-color=00000000",
-        "--virtual-time-budget=2000",
-        f"--window-size={W},{H}",
-        f"--screenshot={out_png}",
-        f"file://{os.path.abspath(html_path)}"
-    ], check=True)
+def _find_font(bold=True):
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+        if bold else
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+    )
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
 
 
-def build_25d_layers(idx, total, title, slide, theme_cfg, layout, stage_png, hud_png):
-    chrome = find_chrome()
-    if not chrome:
-        raise RuntimeError("Chrome/Chromium not found for 2.5D rendering")
+def _hex_to_rgb(hx):
+    hx = str(hx or "#3B82F6").lstrip("#")
+    if len(hx) != 6:
+        return (59, 130, 246)
+    return tuple(int(hx[i:i+2], 16) for i in (0, 2, 4))
 
-    accent = slide.get("accent") or theme_cfg["primary"]
-    sec_accent = theme_cfg["secondary"]
-    badge = html.escape(slide.get("badge", f"VISUAL {idx+1}").upper())
-    heading = html.escape(slide.get("heading", ""))
-    body = html.escape(slide.get("body", ""))
-    title_clean = html.escape(title.replace("#Shorts", "").strip())
+
+def _wrap_text(draw, text, font, max_w):
+    words = str(text or "").split()
+    lines, cur = [], []
+    for w in words:
+        test = " ".join(cur + [w])
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if bbox[2] - bbox[0] <= max_w or not cur:
+            cur.append(w)
+        else:
+            lines.append(" ".join(cur))
+            cur = [w]
+    if cur:
+        lines.append(" ".join(cur))
+    return lines
+
+
+def _perspective_coeffs(pa, pb):
+    matrix = []
+    for p1, p2 in zip(pa, pb):
+        matrix.append([p1[0], p1[1], 1, 0, 0, 0, -p2[0]*p1[0], -p2[0]*p1[1]])
+        matrix.append([0, 0, 0, p1[0], p1[1], 1, -p2[1]*p1[0], -p2[1]*p1[1]])
+    A = np.array(matrix, dtype=np.float64)
+    B = np.array(pb).reshape(8)
+    return np.linalg.solve(A, B)
+
+
+def _tilt_sprite_3d(sprite, yaw_deg):
+    """Apply true 2.5D perspective Y-axis rotation to an RGBA sprite."""
+    if abs(yaw_deg) < 0.4:
+        return sprite
+    w, h = sprite.size
+    rad = np.deg2rad(max(-65.0, min(65.0, yaw_deg)))
+    scale_x = max(0.18, abs(np.cos(rad)))
+    dx = (1.0 - scale_x) * w * 0.5
+    dy = abs(np.sin(rad)) * h * 0.10
+    if yaw_deg >= 0:
+        dst = [(dx, dy), (w - dx, 0), (w - dx, h), (dx, h - dy)]
+    else:
+        dst = [(dx, 0), (w - dx, dy), (w - dx, h - dy), (dx, h)]
+    src_pts = [(0, 0), (w, 0), (w, h), (0, h)]
+    coeffs = _perspective_coeffs(dst, src_pts)
+    return sprite.transform((w, h), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BICUBIC)
+
+
+def _make_card_sprite(width, height, accent_rgb, label, text, font_lbl, font_txt, bg_rgba=(15, 23, 42, 232)):
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    # 3D extruded depth shadow
+    d.rounded_rectangle((10, 14, width - 2, height - 2), radius=26, fill=(0, 0, 0, 145))
+    d.rounded_rectangle((0, 0, width - 12, height - 12), radius=26, fill=bg_rgba, outline=accent_rgb + (220,), width=4)
+    # Top accent bar
+    d.rounded_rectangle((0, 0, width - 12, 14), radius=10, fill=accent_rgb + (255,))
+    y_cur = 28
+    if label:
+        bbox = d.textbbox((0, 0), label, font=font_lbl)
+        pw = (bbox[2] - bbox[0]) + 28
+        ph = (bbox[3] - bbox[1]) + 14
+        d.rounded_rectangle((24, y_cur, 24 + pw, y_cur + ph), radius=10, fill=accent_rgb + (255,))
+        d.text((38, y_cur + 6), label, font=font_lbl, fill=(9, 13, 22, 255))
+        y_cur += ph + 16
+    for ln in _wrap_text(d, text, font_txt, width - 64)[:4]:
+        d.text((26, y_cur), ln, font=font_txt, fill=(241, 245, 249, 255))
+        y_cur += 40
+    return img
+
+
+def _paste_centered(canvas, sprite, cx, cy, scale=1.0, yaw_deg=0.0, alpha=1.0):
+    if alpha <= 0.02 or scale <= 0.05:
+        return
+    sp = _tilt_sprite_3d(sprite, yaw_deg)
+    if abs(scale - 1.0) > 0.02:
+        nw = max(4, int(sp.width * scale))
+        nh = max(4, int(sp.height * scale))
+        sp = sp.resize((nw, nh), Image.Resampling.BILINEAR)
+    if alpha < 0.99:
+        r, g, b, a = sp.split()
+        a = a.point(lambda p: int(p * alpha))
+        sp = Image.merge("RGBA", (r, g, b, a))
+    x0 = int(cx - sp.width / 2)
+    y0 = int(cy - sp.height / 2)
+    canvas.alpha_composite(sp, (x0, y0))
+
+
+def render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip):
+    from PIL import ImageFont
+    fps_25d = FPS
+    n_frames = max(24, int(clip_dur * fps_25d))
+    accent_rgb = _hex_to_rgb(slide.get("accent") or theme_cfg["primary"])
+    sec_rgb = _hex_to_rgb(theme_cfg["secondary"])
+    f_bold_path = _find_font(True)
+    f_reg_path = _find_font(False)
+    f_title = ImageFont.truetype(f_bold_path, 42) if f_bold_path else ImageFont.load_default()
+    f_head = ImageFont.truetype(f_bold_path, 46) if f_bold_path else ImageFont.load_default()
+    f_lbl = ImageFont.truetype(f_bold_path, 22) if f_bold_path else ImageFont.load_default()
+    f_txt = ImageFont.truetype(f_reg_path or f_bold_path, 30) if (f_reg_path or f_bold_path) else ImageFont.load_default()
+    f_vs = ImageFont.truetype(f_bold_path, 32) if f_bold_path else ImageFont.load_default()
+
+    # Preload high-res background (1280x2275) for smooth 2.5D camera pan/zoom
+    bg_raw = Image.open(bg_img_path).convert("RGB").resize((1240, 2200), Image.Resampling.LANCZOS)
+
+    title_clean = title.replace("#Shorts", "").strip()
+    badge = str(slide.get("badge", f"VISUAL {idx+1}")).upper()
+    heading = str(slide.get("heading", ""))
+    body = str(slide.get("body", ""))
     vtype = str(slide.get("visual_type", "")).lower().strip()
     vitems = slide.get("visual_items") or []
+    layout = str(slide.get("layout", "")).lower().strip()
 
-    tilt_y = "-4deg" if idx % 2 == 0 else "4deg"
-    tilt_x = "5deg"
+    # Pre-render foreground HUD (title + pill + footer)
+    hud = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(hud)
+    hd.rounded_rectangle((W // 2 - 250, 74, W // 2 + 250, 126), radius=26, fill=(15, 23, 42, 220), outline=sec_rgb + (255,), width=2)
+    hd.text((W // 2, 100), "2.5D VISUAL SERIES • UPSC & PCS", font=f_lbl, fill=sec_rgb + (255,), anchor="mm")
+    ty = 152
+    for ln in _wrap_text(hd, title_clean, f_title, W - 120)[:2]:
+        hd.text((W // 2 + 2, ty + 3), ln, font=f_title, fill=(0, 0, 0, 210), anchor="ma")
+        hd.text((W // 2, ty), ln, font=f_title, fill=(255, 255, 255, 255), anchor="ma")
+        ty += 50
+    # Progress dots
+    dot_start = W // 2 - ((total - 1) * 34) // 2
+    for d_i in range(total):
+        dcx = dot_start + d_i * 34
+        col = accent_rgb + (255,) if d_i == idx else (255, 255, 255, 85)
+        r_d = 10 if d_i == idx else 6
+        hd.ellipse((dcx - r_d, 1748 - r_d, dcx + r_d, 1748 + r_d), fill=col)
+    hd.rounded_rectangle((W // 2 - 290, 1780, W // 2 + 290, 1830), radius=25, fill=(15, 23, 42, 215), outline=(255, 255, 255, 70), width=1)
+    hd.text((W // 2, 1805), "t.me/UPSC_PCS_Auto  •  Daily PDFs & PYQs", font=f_lbl, fill=(226, 232, 240, 255), anchor="mm")
 
+    # Pre-render visual sprites based on visual_type
+    sprites = []
     if vtype == "compare" and len(vitems) >= 2:
-        left = vitems[0] if isinstance(vitems[0], dict) else {"label": "A", "detail": str(vitems[0])}
-        right = vitems[1] if isinstance(vitems[1], dict) else {"label": "B", "detail": str(vitems[1])}
-        visual_inner = f"""
-        <div class="d25-compare">
-          <div class="d25-col" style="border-top:8px solid {accent};transform:rotateY(6deg) translateZ(18px);">
-            <div class="d25-pill" style="background:{accent};">{html.escape(str(left.get('label', 'A')))}</div>
-            <div class="d25-col-txt">{html.escape(str(left.get('detail', '')))}</div>
-          </div>
-          <div class="d25-vs">VS</div>
-          <div class="d25-col" style="border-top:8px solid {sec_accent};transform:rotateY(-6deg) translateZ(18px);">
-            <div class="d25-pill" style="background:{sec_accent};">{html.escape(str(right.get('label', 'B')))}</div>
-            <div class="d25-col-txt">{html.escape(str(right.get('detail', '')))}</div>
-          </div>
-        </div>"""
+        l_it = vitems[0] if isinstance(vitems[0], dict) else {"label": "A", "detail": str(vitems[0])}
+        r_it = vitems[1] if isinstance(vitems[1], dict) else {"label": "B", "detail": str(vitems[1])}
+        sprites.append(_make_card_sprite(450, 390, accent_rgb, str(l_it.get("label", "CONCEPT A")), str(l_it.get("detail", "")), f_lbl, f_txt))
+        sprites.append(_make_card_sprite(450, 390, sec_rgb, str(r_it.get("label", "CONCEPT B")), str(r_it.get("detail", "")), f_lbl, f_txt))
+        mode = "compare"
     elif vtype in ("flow", "timeline") and len(vitems) >= 2:
-        nodes_html = []
         for n_i, it in enumerate(vitems[:3]):
-            lbl = html.escape(str(it.get("label", f"STEP {n_i+1}") if isinstance(it, dict) else f"STEP {n_i+1}"))
-            det = html.escape(str(it.get("detail", "") if isinstance(it, dict) else it))
-            arrow = '<div class="d25-arrow">&#9660;</div>' if n_i < min(len(vitems), 3) - 1 else ''
-            nodes_html.append(
-                f'<div class="d25-node" style="border-left:8px solid {accent if n_i % 2 == 0 else sec_accent};">'
-                f'<span class="d25-node-lbl" style="color:{sec_accent};">{lbl}</span>'
-                f'<span class="d25-node-det">{det}</span></div>{arrow}'
-            )
-        visual_inner = f'<div class="d25-flow">{"".join(nodes_html)}</div>'
+            lbl = str(it.get("label", f"STEP {n_i+1}") if isinstance(it, dict) else f"STEP {n_i+1}")
+            det = str(it.get("detail", "") if isinstance(it, dict) else it)
+            col = accent_rgb if n_i % 2 == 0 else sec_rgb
+            sprites.append(_make_card_sprite(880, 210, col, lbl, det, f_lbl, f_txt))
+        mode = "flow"
+    elif layout == "poll":
+        sprites.append(_make_card_sprite(880, 340, (250, 204, 21), f"3-SEC QUIZ • {badge}", body, f_lbl, f_txt))
+        mode = "poll"
     else:
-        visual_inner = f'<div class="d25-body">{body}</div>'
+        sprites.append(_make_card_sprite(900, 380, accent_rgb, badge, body, f_lbl, f_txt))
+        mode = "single"
 
-    stage_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&family=Inter:wght@600;700&display=swap" rel="stylesheet">
-    <style>
-      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-      html, body {{ width:{W}px; height:{H}px; background:transparent !important; font-family:'Inter',sans-serif; color:#fff; overflow:hidden; }}
-      .stage-wrap {{
-        width:100%; height:100%; padding:360px 64px 290px;
-        display:flex; align-items:center; justify-content:center;
-        perspective:1200px;
-      }}
-      .d25-card {{
-        width:100%;
-        background:linear-gradient(155deg, rgba(15,23,42,0.92), rgba(9,14,28,0.86));
-        border:2px solid rgba(255,255,255,0.22);
-        border-bottom:14px solid {accent};
-        border-radius:34px;
-        padding:38px 38px 42px;
-        transform:rotateX({tilt_x}) rotateY({tilt_y});
-        box-shadow:0 38px 80px rgba(0,0,0,0.78), 0 0 42px {accent}44;
-      }}
-      .d25-top {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; }}
-      .d25-badge {{ background:{accent}; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:24px; padding:10px 22px; border-radius:12px; letter-spacing:1.5px; }}
-      .d25-step {{ font-family:'Montserrat',sans-serif; font-weight:800; font-size:24px; color:#94A3B8; }}
-      .d25-head {{ font-family:'Montserrat',sans-serif; font-weight:900; font-size:46px; line-height:1.15; color:#FFF; margin-bottom:22px; text-shadow:0 4px 18px rgba(0,0,0,0.65); }}
-      .d25-body {{ font-size:36px; line-height:1.38; color:#E2E8F0; font-weight:600; }}
-      .d25-compare {{ display:flex; align-items:stretch; gap:18px; perspective:900px; }}
-      .d25-col {{ flex:1; background:rgba(30,41,59,0.88); border-radius:22px; padding:24px 20px; box-shadow:0 18px 36px rgba(0,0,0,0.55); }}
-      .d25-pill {{ display:inline-block; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:22px; padding:8px 16px; border-radius:10px; margin-bottom:14px; }}
-      .d25-col-txt {{ font-size:30px; line-height:1.32; color:#F1F5F9; font-weight:600; }}
-      .d25-vs {{ align-self:center; background:{sec_accent}; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:24px; padding:12px 14px; border-radius:999px; box-shadow:0 0 24px {sec_accent}88; }}
-      .d25-flow {{ display:flex; flex-direction:column; gap:10px; }}
-      .d25-node {{ background:rgba(30,41,59,0.9); border-radius:18px; padding:18px 22px; box-shadow:0 12px 26px rgba(0,0,0,0.45); }}
-      .d25-node-lbl {{ display:block; font-family:'Montserrat',sans-serif; font-weight:900; font-size:22px; letter-spacing:1px; margin-bottom:6px; }}
-      .d25-node-det {{ display:block; font-size:30px; line-height:1.3; color:#F8FAFC; font-weight:600; }}
-      .d25-arrow {{ text-align:center; font-size:24px; color:{sec_accent}; line-height:1; }}
-    </style></head><body>
-      <div class="stage-wrap">
-        <div class="d25-card">
-          <div class="d25-top">
-            <span class="d25-badge">&#10022; {badge}</span>
-            <span class="d25-step">{idx+1} / {total}</span>
-          </div>
-          <div class="d25-head">{heading}</div>
-          {visual_inner}
-        </div>
-      </div>
-    </body></html>"""
+    # Particle seeds
+    rng = np.random.default_rng(seed=42 + idx * 17)
+    p_x = rng.uniform(40, W - 40, size=18)
+    p_y = rng.uniform(180, H - 180, size=18)
+    p_spd = rng.uniform(35, 110, size=18)
+    p_rad = rng.integers(3, 8, size=18)
 
-    dots = "".join(
-        f'<span class="dot {"active" if d == idx else ""}" style="{"background:"+accent+";box-shadow:0 0 14px "+accent if d==idx else ""}"></span>'
-        for d in range(total)
-    )
-    hud_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet">
-    <style>
-      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-      html, body {{ width:{W}px; height:{H}px; background:transparent !important; font-family:'Montserrat',sans-serif; color:#fff; overflow:hidden; }}
-      .hud {{ width:100%; height:100%; padding:84px 56px 110px; display:flex; flex-direction:column; justify-content:space-between; align-items:center; }}
-      .top {{ display:flex; flex-direction:column; align-items:center; gap:14px; }}
-      .pill {{ background:rgba(15,23,42,0.84); border:2px solid {sec_accent}; color:{sec_accent}; font-weight:900; font-size:21px; letter-spacing:2px; padding:10px 24px; border-radius:999px; }}
-      .title {{ text-align:center; font-weight:900; font-size:44px; line-height:1.15; text-shadow:0 6px 26px rgba(0,0,0,0.92); }}
-      .bot {{ display:flex; flex-direction:column; align-items:center; gap:16px; }}
-      .dots {{ display:flex; gap:14px; }}
-      .dot {{ width:14px; height:14px; border-radius:50%; background:rgba(255,255,255,0.28); }}
-      .dot.active {{ width:42px; border-radius:99px; }}
-      .footer {{ font-weight:700; font-size:22px; color:#E2E8F0; background:rgba(15,23,42,0.82); border:1px solid rgba(255,255,255,0.24); padding:10px 24px; border-radius:999px; }}
-    </style></head><body>
-      <div class="hud">
-        <div class="top">
-          <span class="pill">2.5D VISUAL SERIES &bull; UPSC &amp; PCS</span>
-          <div class="title">{title_clean}</div>
-        </div>
-        <div class="bot">
-          <div class="dots">{dots}</div>
-          <div class="footer">📲 t.me/UPSC_PCS_Auto &bull; Daily PDFs &amp; PYQs</div>
-        </div>
-      </div>
-    </body></html>"""
+    ffmpeg_cmd = [
+        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{W}x{H}", "-r", str(fps_25d), "-i", "-",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-pix_fmt", "yuv420p", out_clip
+    ]
+    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
 
-    _render_html_png(chrome, stage_html, f"stage_{idx}.html", stage_png)
-    _render_html_png(chrome, hud_html, f"hud_{idx}.html", hud_png)
+    try:
+        for f_idx in range(n_frames):
+            t = f_idx / fps_25d
+            prog = f_idx / max(1, n_frames - 1)
+
+            # Layer 0: Smooth 2.5D background pan/zoom
+            zoom = 1.0 + 0.08 * prog
+            cw, ch = int(W / zoom), int(H / zoom)
+            pan_x = int((bg_raw.width - cw) * (0.5 + 0.35 * np.sin(prog * np.pi + idx)))
+            pan_y = int((bg_raw.height - ch) * (0.5 + 0.25 * np.cos(prog * np.pi)))
+            pan_x = max(0, min(bg_raw.width - cw, pan_x))
+            pan_y = max(0, min(bg_raw.height - ch, pan_y))
+            frame = bg_raw.crop((pan_x, pan_y, pan_x + cw, pan_y + ch)).resize((W, H), Image.Resampling.BILINEAR).convert("RGBA")
+
+            # Layer 1: Dark atmospheric vignette + Animated 2.5D Perspective Floor Grid
+            ov = Image.new("RGBA", (W, H), (6, 10, 22, 130))
+            od = ImageDraw.Draw(ov)
+            horizon_y = 1220
+            # Vanishing rays
+            for gx in range(-6, 7):
+                od.line([(W // 2 + gx * 45, horizon_y), (W // 2 + gx * 260, H)], fill=accent_rgb + (55,), width=2)
+            # Scrolling horizontal depth lines
+            scroll = (t * 0.65) % 1.0
+            for gy_i in range(8):
+                depth = (gy_i + scroll) / 8.0
+                y_line = int(horizon_y + (H - horizon_y) * (depth ** 1.7))
+                alpha_l = int(20 + 65 * depth)
+                od.line([(0, y_line), (W, y_line)], fill=sec_rgb + (alpha_l,), width=2)
+
+            # Floating 2.5D depth particles
+            for pi in range(len(p_x)):
+                py_cur = (p_y[pi] - t * p_spd[pi]) % (H - 220) + 110
+                px_cur = p_x[pi] + 18 * np.sin(t * 1.4 + pi)
+                pr = int(p_rad[pi])
+                od.ellipse((px_cur - pr, py_cur - pr, px_cur + pr, py_cur + pr), fill=sec_rgb + (135 if pi % 2 == 0 else 75,))
+
+            # Animated Heading + left-to-right drawing underline bar
+            h_alpha = min(1.0, max(0.0, (t - 0.15) / 0.45))
+            if h_alpha > 0.05:
+                hy = 340 + int(30 * (1.0 - h_alpha))
+                for ln in _wrap_text(od, heading, f_head, W - 130)[:2]:
+                    od.text((W // 2, hy), ln, font=f_head, fill=(255, 255, 255, int(255 * h_alpha)), anchor="ma")
+                    hy += 54
+                bar_w = int(340 * min(1.0, max(0.0, (t - 0.35) / 0.55)))
+                if bar_w > 4:
+                    od.rounded_rectangle((W // 2 - bar_w, hy + 8, W // 2 + bar_w, hy + 15), radius=4, fill=sec_rgb + (240,))
+
+            # Layer 2: True 3D-tilting & sequentially revealed visual diagram
+            float_y = 10 * np.sin(t * 1.7)
+            if mode == "compare":
+                p1 = min(1.0, max(0.0, (t - 0.55) / 0.55))
+                e1 = 1.0 - (1.0 - p1) ** 3
+                _paste_centered(ov, sprites[0], 295 - int(180 * (1 - e1)), 930 + float_y, scale=0.86 + 0.14 * e1, yaw_deg=26 * (1 - e1) + 4 * np.sin(t * 1.2), alpha=e1)
+
+                p_vs = min(1.0, max(0.0, (t - 1.35) / 0.35))
+                if p_vs > 0.05:
+                    vs_r = int(42 * (0.5 + 0.5 * p_vs) + 4 * np.sin(t * 4.5))
+                    od.ellipse((W // 2 - vs_r, 930 - vs_r, W // 2 + vs_r, 930 + vs_r), fill=sec_rgb + (255,), outline=(255, 255, 255, 230), width=3)
+                    od.text((W // 2, 930), "VS", font=f_vs, fill=(9, 13, 22, 255), anchor="mm")
+
+                p2 = min(1.0, max(0.0, (t - 1.75) / 0.55))
+                e2 = 1.0 - (1.0 - p2) ** 3
+                _paste_centered(ov, sprites[1], 785 + int(180 * (1 - e2)), 930 - float_y, scale=0.86 + 0.14 * e2, yaw_deg=-26 * (1 - e2) - 4 * np.sin(t * 1.2), alpha=e2)
+
+            elif mode == "flow":
+                y_slots = [670, 965, 1260]
+                for ni, sp in enumerate(sprites):
+                    t_start = 0.55 + ni * 1.15
+                    pn = min(1.0, max(0.0, (t - t_start) / 0.50))
+                    en = 1.0 - (1.0 - pn) ** 3
+                    if en > 0.02:
+                        _paste_centered(ov, sp, W // 2, y_slots[ni] + float_y * 0.5, scale=0.88 + 0.12 * en, yaw_deg=(1 if ni % 2 == 0 else -1) * 22 * (1 - en) + 3 * np.sin(t + ni), alpha=en)
+                    # Draw animated glowing connector arrow to next node
+                    if ni < len(sprites) - 1:
+                        pa = min(1.0, max(0.0, (t - (t_start + 0.55)) / 0.45))
+                        if pa > 0.05:
+                            ay0 = y_slots[ni] + 102
+                            ay1 = int(ay0 + 78 * pa)
+                            od.line([(W // 2, ay0), (W // 2, ay1)], fill=sec_rgb + (255,), width=7)
+                            if pa > 0.85:
+                                od.polygon([(W // 2 - 14, ay1 - 4), (W // 2 + 14, ay1 - 4), (W // 2, ay1 + 16)], fill=sec_rgb + (255,))
+            else:
+                p1 = min(1.0, max(0.0, (t - 0.45) / 0.55))
+                e1 = 1.0 - (1.0 - p1) ** 3
+                _paste_centered(ov, sprites[0], W // 2, 920 + float_y, scale=0.85 + 0.15 * e1, yaw_deg=24 * (1 - e1) + 4 * np.sin(t * 1.1), alpha=e1)
+                if mode == "poll":
+                    # Animated 3-sec countdown timer bar
+                    rem = max(0.0, 1.0 - max(0.0, (t - 1.2) / max(1.5, clip_dur - 1.5)))
+                    od.rounded_rectangle((140, 1140, 940, 1164), radius=12, fill=(30, 41, 59, 220))
+                    if rem > 0.02:
+                        od.rounded_rectangle((140, 1140, 140 + int(800 * rem), 1164), radius=12, fill=(250, 204, 21, 255))
+
+            frame = Image.alpha_composite(frame, ov)
+            frame = Image.alpha_composite(frame, hud).convert("RGB")
+            proc.stdin.write(frame.tobytes())
+    finally:
+        proc.stdin.close()
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg 2.5D pipe exited with {ret}")
 
 
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
@@ -866,21 +1015,7 @@ def main():
             bg_inputs = ["-loop", "1", "-i", media_path]
 
         if style == "2.5d":
-            stage_png = f"stage_{i}.png"
-            hud_png = f"hud_{i}.png"
-            build_25d_layers(i, n, title, s, theme_cfg, layout, stage_png, hud_png)
-            # 3-plane 2.5D parallax: drifting background + floating 2.5D visual stage + anchored foreground HUD
-            subprocess.run([
-                "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", stage_png, "-loop", "1", "-i", hud_png,
-                "-filter_complex",
-                f"{bg_filter};"
-                f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.40:alpha=1[st];"
-                f"[2:v]scale={W}:{H},format=rgba[hud];"
-                f"[bg][st]overlay='16*sin(t*1.2)':'max(0,110*(1-min(t/0.45,1)))+12*cos(t*1.5)':shortest=1[mid];"
-                f"[mid][hud]overlay=0:0:shortest=1,format=yuv420p[v]",
-                "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
-            ], check=True)
+            render_25d_animated_clip(i, n, title, s, theme_cfg, media_path, clip_dur, clip)
         else:
             ov = f"ov_{i}.png"
             build_overlay_png(i, n, title, s, theme_cfg, layout, ov)

@@ -6,6 +6,76 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+SHORTS_PLAYLIST_MAP = {
+    "polity": (
+        "UPSC & PCS Shorts — Polity & Governance",
+        "45-second Prelims Shorts on Constitutional Articles, Parliament, Judiciary & Governance."
+    ),
+    "economy": (
+        "UPSC & PCS Shorts — Economy & RBI",
+        "45-second Prelims Shorts on RBI Monetary Tools, Inflation, Budget, FDI & Banking."
+    ),
+    "history": (
+        "UPSC & PCS Shorts — History & Culture",
+        "45-second Prelims Shorts on Ancient/Modern History, Architecture & Punjab Heritage."
+    ),
+    "geography": (
+        "UPSC & PCS Shorts — Geography & Environment",
+        "45-second Prelims Shorts on Rivers, Wetlands, Dams, Climate & Ecology."
+    ),
+}
+
+
+def _resolve_shorts_playlist_meta(payload):
+    theme = str(payload.get("theme", "")).lower().strip()
+    if theme in SHORTS_PLAYLIST_MAP:
+        return SHORTS_PLAYLIST_MAP[theme]
+    tl = str(payload.get("title", "")).lower()
+    if any(k in tl for k in ("economy", "rbi", "fiscal", "slr", "crr", "fdi", "cpi", "budget", "msp")):
+        return SHORTS_PLAYLIST_MAP["economy"]
+    if any(k in tl for k in ("treaty", "temple", "buddh", "rock edict", "ryotwari", "kuka", "sculpt", "history")):
+        return SHORTS_PLAYLIST_MAP["history"]
+    if any(k in tl for k in ("wetland", "river", "doab", "park", "nino", "dam", "indus", "geography")):
+        return SHORTS_PLAYLIST_MAP["geography"]
+    return SHORTS_PLAYLIST_MAP["polity"]
+
+
+def _ensure_playlist_and_add_video(youtube, playlist_title, playlist_desc, video_id):
+    playlist_id = None
+    req = youtube.playlists().list(part="snippet", mine=True, maxResults=50)
+    while req is not None:
+        resp = req.execute()
+        for item in resp.get("items", []):
+            if item.get("snippet", {}).get("title", "").strip().lower() == playlist_title.strip().lower():
+                playlist_id = item["id"]
+                break
+        if playlist_id:
+            break
+        req = youtube.playlists().list_next(req, resp)
+
+    if not playlist_id:
+        created = youtube.playlists().insert(
+            part="snippet,status",
+            body={
+                "snippet": {"title": playlist_title, "description": playlist_desc},
+                "status": {"privacyStatus": "public"},
+            },
+        ).execute()
+        playlist_id = created["id"]
+        print(f"Created YouTube Shorts Playlist: {playlist_title} ({playlist_id})")
+
+    youtube.playlistItems().insert(
+        part="snippet",
+        body={
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            }
+        },
+    ).execute()
+    print(f"Added Short {video_id} to playlist '{playlist_title}' ({playlist_id})")
+    return playlist_id
+
 
 def _get_youtube_access_token(cid, csec, rtok):
     print(f"YT creds check: cid_len={len(cid)} ({cid[:12]}...), csec_len={len(csec)}, rtok_len={len(rtok)} ({rtok[:10]}...)")
@@ -33,7 +103,7 @@ def upload_youtube_short(payload):
     rtok = os.environ.get("YT_REFRESH_TOKEN", "").strip()
     if not (cid and csec and rtok):
         print("YouTube credentials missing; skipping YouTube upload.")
-        return None
+        return None, None
 
     access_token = _get_youtube_access_token(cid, csec, rtok)
     creds = Credentials(token=access_token)
@@ -62,7 +132,13 @@ def upload_youtube_short(payload):
         _, resp = req.next_chunk()
     vid_id = resp.get("id")
     print("Uploaded YouTube Short:", vid_id)
+    playlist_id = None
     if vid_id:
+        try:
+            pl_title, pl_desc = _resolve_shorts_playlist_meta(payload)
+            playlist_id = _ensure_playlist_and_add_video(youtube, pl_title, pl_desc, vid_id)
+        except Exception as pe:
+            print("Shorts playlist assignment skipped (ensure youtube.force-ssl scope in YT_REFRESH_TOKEN):", pe)
         try:
             youtube.commentThreads().insert(
                 part="snippet",
@@ -80,7 +156,7 @@ def upload_youtube_short(payload):
             print("Posted Telegram invite comment on YouTube Short.")
         except Exception as ce:
             print("Auto-comment skipped (optional scope):", ce)
-    return f"https://youtube.com/shorts/{vid_id}" if vid_id else None
+    return (f"https://youtube.com/shorts/{vid_id}" if vid_id else None), playlist_id
 
 
 def upload_instagram_reel(payload):
@@ -142,14 +218,17 @@ def upload_instagram_reel(payload):
     return pub.get("id")
 
 
-def notify_telegram(yt_url, ig_id, title):
+def notify_telegram(yt_url, ig_id, title, playlist_id=None, style="classic"):
     bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not (bot and chat):
         return
-    lines = [f"🎬 <b>Daily Short Video Published:</b> {title}"]
+    tag = " [2.5D Visual]" if str(style).lower() == "2.5d" else ""
+    lines = [f"🎬 <b>Daily Short Video Published{tag}:</b> {title}"]
     if yt_url:
         lines.append(f"▶️ YouTube Shorts: {yt_url}")
+    if playlist_id:
+        lines.append(f"📂 Playlist: https://www.youtube.com/playlist?list={playlist_id}")
     if ig_id:
         lines.append(f"📸 Instagram Reel ID: <code>{ig_id}</code>")
     if not yt_url and not ig_id:
@@ -162,18 +241,31 @@ def notify_telegram(yt_url, ig_id, title):
 
 
 def main():
-    payload = json.loads(os.environ["PAYLOAD_JSON"])
+    raw_payload = os.environ.get("PAYLOAD_JSON", "").strip()
+    if raw_payload:
+        payload = json.loads(raw_payload)
+    elif os.path.exists("payload.json"):
+        with open("payload.json", "r", encoding="utf-8") as pf:
+            payload = json.load(pf)
+    else:
+        raise RuntimeError("Neither PAYLOAD_JSON nor payload.json was provided.")
+
+    skip_yt = os.environ.get("SKIP_YOUTUBE", "").strip().lower() in ("1", "true", "yes")
     yt_url = None
+    playlist_id = None
     ig_id = None
-    try:
-        yt_url = upload_youtube_short(payload)
-    except Exception as e:
-        print("YouTube upload error:", e)
+    if not skip_yt:
+        try:
+            yt_url, playlist_id = upload_youtube_short(payload)
+        except Exception as e:
+            print("YouTube upload error:", e)
+    else:
+        print("SKIP_YOUTUBE=true; skipping YouTube upload.")
     try:
         ig_id = upload_instagram_reel(payload)
     except Exception as e:
         print("Instagram upload error:", e)
-    notify_telegram(yt_url, ig_id, payload.get("title", "Daily Short"))
+    notify_telegram(yt_url, ig_id, payload.get("title", "Daily Short"), playlist_id=playlist_id, style=payload.get("style", "classic"))
     if not yt_url and not ig_id:
         raise SystemExit(1)
 

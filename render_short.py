@@ -216,20 +216,27 @@ def build_procedural_bg(theme_cfg, idx):
     return Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
 
 
-def prepare_scene_media(idx, title, slide, theme_cfg, used_urls):
+def prepare_scene_media(idx, title, slide, theme_cfg, used_urls, style="classic"):
     query = slide.get("visual_query") or f"{slide.get('heading', '')} {title.replace('#Shorts', '')}".strip()
     layout = slide.get("layout") or ["hook", "spotlight", "contrast", "hack"][idx % 4]
     out_mp4 = f"bg_vid_{idx}.mp4"
     out_bg = f"bg_{idx}.png"
 
-    if fetch_pexels_video(query, out_mp4):
+    if style != "2.5d" and fetch_pexels_video(query, out_mp4):
         return ("video", out_mp4, layout)
 
-    ai_prompt = (
-        f"Ultra-detailed cinematic documentary illustration of {query}, context: {title.replace('#Shorts', '')}, "
-        "dramatic golden rim lighting, deep atmospheric perspective, editorial magazine style, "
-        "vertical 9:16 composition, strictly no text, no letters, no watermark"
-    )
+    if style == "2.5d":
+        ai_prompt = (
+            f"2.5D isometric diorama educational 3D illustration of {query}, context: {title.replace('#Shorts', '')}, "
+            "layered foreground and misty deep background depth separation, soft volumetric studio lighting, "
+            "Pixar-meets-Vox 3D miniature model aesthetic, vertical 9:16 composition, strictly no text, no labels, no watermark"
+        )
+    else:
+        ai_prompt = (
+            f"Ultra-detailed cinematic documentary illustration of {query}, context: {title.replace('#Shorts', '')}, "
+            "dramatic golden rim lighting, deep atmospheric perspective, editorial magazine style, "
+            "vertical 9:16 composition, strictly no text, no letters, no watermark"
+        )
     img = fetch_gemini_art(ai_prompt)
     if img:
         print(f"Slide {idx+1}: Gemini AI documentary art for '{query}'")
@@ -435,6 +442,149 @@ def build_overlay_png(idx, total, title, slide, theme_cfg, layout, out_png):
         ], check=True)
     else:
         raise RuntimeError("Chrome/Chromium not found for HTML overlay rendering")
+
+
+def _render_html_png(chrome, html_str, html_path, out_png):
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html_str)
+    subprocess.run([
+        chrome, "--headless", "--no-sandbox", "--disable-gpu",
+        "--default-background-color=00000000",
+        "--virtual-time-budget=2000",
+        f"--window-size={W},{H}",
+        f"--screenshot={out_png}",
+        f"file://{os.path.abspath(html_path)}"
+    ], check=True)
+
+
+def build_25d_layers(idx, total, title, slide, theme_cfg, layout, stage_png, hud_png):
+    chrome = find_chrome()
+    if not chrome:
+        raise RuntimeError("Chrome/Chromium not found for 2.5D rendering")
+
+    accent = slide.get("accent") or theme_cfg["primary"]
+    sec_accent = theme_cfg["secondary"]
+    badge = html.escape(slide.get("badge", f"VISUAL {idx+1}").upper())
+    heading = html.escape(slide.get("heading", ""))
+    body = html.escape(slide.get("body", ""))
+    title_clean = html.escape(title.replace("#Shorts", "").strip())
+    vtype = str(slide.get("visual_type", "")).lower().strip()
+    vitems = slide.get("visual_items") or []
+
+    tilt_y = "-4deg" if idx % 2 == 0 else "4deg"
+    tilt_x = "5deg"
+
+    if vtype == "compare" and len(vitems) >= 2:
+        left = vitems[0] if isinstance(vitems[0], dict) else {"label": "A", "detail": str(vitems[0])}
+        right = vitems[1] if isinstance(vitems[1], dict) else {"label": "B", "detail": str(vitems[1])}
+        visual_inner = f"""
+        <div class="d25-compare">
+          <div class="d25-col" style="border-top:8px solid {accent};transform:rotateY(6deg) translateZ(18px);">
+            <div class="d25-pill" style="background:{accent};">{html.escape(str(left.get('label', 'A')))}</div>
+            <div class="d25-col-txt">{html.escape(str(left.get('detail', '')))}</div>
+          </div>
+          <div class="d25-vs">VS</div>
+          <div class="d25-col" style="border-top:8px solid {sec_accent};transform:rotateY(-6deg) translateZ(18px);">
+            <div class="d25-pill" style="background:{sec_accent};">{html.escape(str(right.get('label', 'B')))}</div>
+            <div class="d25-col-txt">{html.escape(str(right.get('detail', '')))}</div>
+          </div>
+        </div>"""
+    elif vtype in ("flow", "timeline") and len(vitems) >= 2:
+        nodes_html = []
+        for n_i, it in enumerate(vitems[:3]):
+            lbl = html.escape(str(it.get("label", f"STEP {n_i+1}") if isinstance(it, dict) else f"STEP {n_i+1}"))
+            det = html.escape(str(it.get("detail", "") if isinstance(it, dict) else it))
+            arrow = '<div class="d25-arrow">&#9660;</div>' if n_i < min(len(vitems), 3) - 1 else ''
+            nodes_html.append(
+                f'<div class="d25-node" style="border-left:8px solid {accent if n_i % 2 == 0 else sec_accent};">'
+                f'<span class="d25-node-lbl" style="color:{sec_accent};">{lbl}</span>'
+                f'<span class="d25-node-det">{det}</span></div>{arrow}'
+            )
+        visual_inner = f'<div class="d25-flow">{"".join(nodes_html)}</div>'
+    else:
+        visual_inner = f'<div class="d25-body">{body}</div>'
+
+    stage_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&family=Inter:wght@600;700&display=swap" rel="stylesheet">
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      html, body {{ width:{W}px; height:{H}px; background:transparent !important; font-family:'Inter',sans-serif; color:#fff; overflow:hidden; }}
+      .stage-wrap {{
+        width:100%; height:100%; padding:360px 64px 290px;
+        display:flex; align-items:center; justify-content:center;
+        perspective:1200px;
+      }}
+      .d25-card {{
+        width:100%;
+        background:linear-gradient(155deg, rgba(15,23,42,0.92), rgba(9,14,28,0.86));
+        border:2px solid rgba(255,255,255,0.22);
+        border-bottom:14px solid {accent};
+        border-radius:34px;
+        padding:38px 38px 42px;
+        transform:rotateX({tilt_x}) rotateY({tilt_y});
+        box-shadow:0 38px 80px rgba(0,0,0,0.78), 0 0 42px {accent}44;
+      }}
+      .d25-top {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; }}
+      .d25-badge {{ background:{accent}; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:24px; padding:10px 22px; border-radius:12px; letter-spacing:1.5px; }}
+      .d25-step {{ font-family:'Montserrat',sans-serif; font-weight:800; font-size:24px; color:#94A3B8; }}
+      .d25-head {{ font-family:'Montserrat',sans-serif; font-weight:900; font-size:46px; line-height:1.15; color:#FFF; margin-bottom:22px; text-shadow:0 4px 18px rgba(0,0,0,0.65); }}
+      .d25-body {{ font-size:36px; line-height:1.38; color:#E2E8F0; font-weight:600; }}
+      .d25-compare {{ display:flex; align-items:stretch; gap:18px; perspective:900px; }}
+      .d25-col {{ flex:1; background:rgba(30,41,59,0.88); border-radius:22px; padding:24px 20px; box-shadow:0 18px 36px rgba(0,0,0,0.55); }}
+      .d25-pill {{ display:inline-block; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:22px; padding:8px 16px; border-radius:10px; margin-bottom:14px; }}
+      .d25-col-txt {{ font-size:30px; line-height:1.32; color:#F1F5F9; font-weight:600; }}
+      .d25-vs {{ align-self:center; background:{sec_accent}; color:#090D16; font-family:'Montserrat',sans-serif; font-weight:900; font-size:24px; padding:12px 14px; border-radius:999px; box-shadow:0 0 24px {sec_accent}88; }}
+      .d25-flow {{ display:flex; flex-direction:column; gap:10px; }}
+      .d25-node {{ background:rgba(30,41,59,0.9); border-radius:18px; padding:18px 22px; box-shadow:0 12px 26px rgba(0,0,0,0.45); }}
+      .d25-node-lbl {{ display:block; font-family:'Montserrat',sans-serif; font-weight:900; font-size:22px; letter-spacing:1px; margin-bottom:6px; }}
+      .d25-node-det {{ display:block; font-size:30px; line-height:1.3; color:#F8FAFC; font-weight:600; }}
+      .d25-arrow {{ text-align:center; font-size:24px; color:{sec_accent}; line-height:1; }}
+    </style></head><body>
+      <div class="stage-wrap">
+        <div class="d25-card">
+          <div class="d25-top">
+            <span class="d25-badge">&#10022; {badge}</span>
+            <span class="d25-step">{idx+1} / {total}</span>
+          </div>
+          <div class="d25-head">{heading}</div>
+          {visual_inner}
+        </div>
+      </div>
+    </body></html>"""
+
+    dots = "".join(
+        f'<span class="dot {"active" if d == idx else ""}" style="{"background:"+accent+";box-shadow:0 0 14px "+accent if d==idx else ""}"></span>'
+        for d in range(total)
+    )
+    hud_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet">
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      html, body {{ width:{W}px; height:{H}px; background:transparent !important; font-family:'Montserrat',sans-serif; color:#fff; overflow:hidden; }}
+      .hud {{ width:100%; height:100%; padding:84px 56px 110px; display:flex; flex-direction:column; justify-content:space-between; align-items:center; }}
+      .top {{ display:flex; flex-direction:column; align-items:center; gap:14px; }}
+      .pill {{ background:rgba(15,23,42,0.84); border:2px solid {sec_accent}; color:{sec_accent}; font-weight:900; font-size:21px; letter-spacing:2px; padding:10px 24px; border-radius:999px; }}
+      .title {{ text-align:center; font-weight:900; font-size:44px; line-height:1.15; text-shadow:0 6px 26px rgba(0,0,0,0.92); }}
+      .bot {{ display:flex; flex-direction:column; align-items:center; gap:16px; }}
+      .dots {{ display:flex; gap:14px; }}
+      .dot {{ width:14px; height:14px; border-radius:50%; background:rgba(255,255,255,0.28); }}
+      .dot.active {{ width:42px; border-radius:99px; }}
+      .footer {{ font-weight:700; font-size:22px; color:#E2E8F0; background:rgba(15,23,42,0.82); border:1px solid rgba(255,255,255,0.24); padding:10px 24px; border-radius:999px; }}
+    </style></head><body>
+      <div class="hud">
+        <div class="top">
+          <span class="pill">2.5D VISUAL SERIES &bull; UPSC &amp; PCS</span>
+          <div class="title">{title_clean}</div>
+        </div>
+        <div class="bot">
+          <div class="dots">{dots}</div>
+          <div class="footer">📲 t.me/UPSC_PCS_Auto &bull; Daily PDFs &amp; PYQs</div>
+        </div>
+      </div>
+    </body></html>"""
+
+    _render_html_png(chrome, stage_html, f"stage_{idx}.html", stage_png)
+    _render_html_png(chrome, hud_html, f"hud_{idx}.html", hud_png)
 
 
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
@@ -696,12 +846,13 @@ def main():
         f"scale=1280:-1,zoompan=z='1.08':x='max(0,iw-iw/zoom-on*0.8)':y='ih/2-(ih/zoom/2)':d={{frames}}:s={W}x{H}:fps={FPS}",
     ]
 
+    style = str(payload.get("style", "classic")).lower().strip()
+    print(f"Rendering Short in style={style}")
+
     for i, s in enumerate(slides):
         clip_dur = seg_durations[i] + (fade if i < n - 1 else 0.0)
-        media_type, media_path, layout = prepare_scene_media(i, title, s, theme_cfg, used_urls)
-        ov = f"ov_{i}.png"
+        media_type, media_path, layout = prepare_scene_media(i, title, s, theme_cfg, used_urls, style=style)
         clip = f"clip_{i}.mp4"
-        build_overlay_png(i, n, title, s, theme_cfg, layout, ov)
         frames = int(clip_dur * FPS) + 2
 
         if media_type == "video":
@@ -714,15 +865,34 @@ def main():
             bg_filter = f"[0:v]{motions[i % len(motions)].format(frames=frames)}[bg]"
             bg_inputs = ["-loop", "1", "-i", media_path]
 
-        subprocess.run([
-            "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", ov,
-            "-filter_complex",
-            f"{bg_filter};"
-            f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.45:alpha=1[ov];"
-            f"[bg][ov]overlay=0:'max(0,90*(1-min(t/0.50,1)))':shortest=1,format=yuv420p[v]",
-            "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
-        ], check=True)
+        if style == "2.5d":
+            stage_png = f"stage_{i}.png"
+            hud_png = f"hud_{i}.png"
+            build_25d_layers(i, n, title, s, theme_cfg, layout, stage_png, hud_png)
+            # 3-plane 2.5D parallax: drifting background + floating 2.5D visual stage + anchored foreground HUD
+            subprocess.run([
+                "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", stage_png, "-loop", "1", "-i", hud_png,
+                "-filter_complex",
+                f"{bg_filter};"
+                f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.40:alpha=1[st];"
+                f"[2:v]scale={W}:{H},format=rgba[hud];"
+                f"[bg][st]overlay='16*sin(t*1.2)':'max(0,110*(1-min(t/0.45,1)))+12*cos(t*1.5)':shortest=1[mid];"
+                f"[mid][hud]overlay=0:0:shortest=1,format=yuv420p[v]",
+                "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
+            ], check=True)
+        else:
+            ov = f"ov_{i}.png"
+            build_overlay_png(i, n, title, s, theme_cfg, layout, ov)
+            subprocess.run([
+                "ffmpeg", "-y", *bg_inputs, "-loop", "1", "-i", ov,
+                "-filter_complex",
+                f"{bg_filter};"
+                f"[1:v]scale={W}:{H},format=rgba,fade=t=in:st=0:d=0.45:alpha=1[ov];"
+                f"[bg][ov]overlay=0:'max(0,90*(1-min(t/0.50,1)))':shortest=1,format=yuv420p[v]",
+                "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", clip
+            ], check=True)
         clip_paths.append(clip)
 
     transitions = ["fade", "slideleft", "smoothleft", "wipeleft"]

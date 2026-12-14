@@ -736,6 +736,135 @@ def render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, c
             raise RuntimeError(f"FFmpeg 2.5D pipe exited with {ret}")
 
 
+def _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key, fix_err=None, prev_code=None):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    if fix_err and prev_code:
+        prompt = (
+            "Fix this vertical 9:16 Manim Community Edition Python script so it runs without errors.\n"
+            "Rules: Use ONLY Text() (never Tex/MathTex), keep all elements inside x in [-3.6, 3.6], y in [-5.8, 5.2], "
+            "and total animation duration ~" + f"{clip_dur:.1f}s.\n"
+            "Return ONLY raw Python code (no markdown fences).\n\nERROR:\n" + fix_err[:1200] + "\n\nCODE:\n" + prev_code
+        )
+    else:
+        slide_json = json.dumps(slide, ensure_ascii=False)
+        prompt = (
+            "You are a 3Blue1Brown / Vox motion-graphics director using Manim Community Edition (Python).\n"
+            f"Write a self-contained vertical 9:16 Manim script for Slide {idx+1} of a UPSC/PCS Prelims video.\n"
+            f"Topic: {title}\nSlide data: {slide_json}\nTarget duration: {clip_dur:.2f} seconds.\n\n"
+            "STRICT REQUIREMENTS:\n"
+            "1. Start with:\n"
+            "from manim import *\n"
+            "config.frame_width = 9\nconfig.frame_height = 16\n"
+            "config.pixel_width = 1080\nconfig.pixel_height = 1920\nconfig.frame_rate = 30\n"
+            "config.background_color = '#0A0F1E'\n"
+            "2. Define `class AutoScene(Scene):` with `def construct(self):`.\n"
+            "3. Use ONLY `Text(...)` (NEVER `Tex` or `MathTex` — no LaTeX!). Wrap text lines cleanly (`\\n`) so nothing overflows `width=7.4`.\n"
+            "4. Visually ANIMATE the concept step-by-step (diagrams, arrows `GrowArrow`, flowcharts, side-by-side comparison boxes, `Create`, `Write`, `Indicate`, `Transform`, `FadeIn`, `Dot` moving along paths) — NOT static paragraphs.\n"
+            "5. Leave top y > 5.5 and bottom y < -5.8 empty for the channel title and captions (keep your visuals inside x in [-3.7, 3.7], y in [-5.4, 5.0]).\n"
+            f"6. Ensure total animation + `self.wait(...)` sums to approximately {clip_dur:.2f} seconds.\n"
+            "7. Return ONLY valid Python code, no markdown fences."
+        )
+
+    r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=45)
+    if r.status_code != 200:
+        return None
+    cands = r.json().get("candidates") or []
+    parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+    code = "".join(p.get("text", "") for p in parts).strip()
+    code = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", code, flags=re.MULTILINE).strip()
+    return code if "class AutoScene" in code else None
+
+
+def _build_manim_hud_png(idx, total, title, theme_cfg, out_png):
+    from PIL import ImageFont
+    accent_rgb = _hex_to_rgb(theme_cfg["primary"])
+    sec_rgb = _hex_to_rgb(theme_cfg["secondary"])
+    f_bold_path = _find_font(True)
+    f_title = ImageFont.truetype(f_bold_path, 42) if f_bold_path else ImageFont.load_default()
+    f_lbl = ImageFont.truetype(f_bold_path, 22) if f_bold_path else ImageFont.load_default()
+
+    hud = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(hud)
+    hd.rounded_rectangle((W // 2 - 250, 74, W // 2 + 250, 126), radius=26, fill=(15, 23, 42, 220), outline=sec_rgb + (255,), width=2)
+    hd.text((W // 2, 100), "ANIMATED EXPLAINER • UPSC & PCS", font=f_lbl, fill=sec_rgb + (255,), anchor="mm")
+    ty = 152
+    for ln in _wrap_text(hd, title.replace("#Shorts", "").strip(), f_title, W - 120)[:2]:
+        hd.text((W // 2 + 2, ty + 3), ln, font=f_title, fill=(0, 0, 0, 210), anchor="ma")
+        hd.text((W // 2, ty), ln, font=f_title, fill=(255, 255, 255, 255), anchor="ma")
+        ty += 50
+    dot_start = W // 2 - ((total - 1) * 34) // 2
+    for d_i in range(total):
+        dcx = dot_start + d_i * 34
+        col = accent_rgb + (255,) if d_i == idx else (255, 255, 255, 85)
+        r_d = 10 if d_i == idx else 6
+        hd.ellipse((dcx - r_d, 1748 - r_d, dcx + r_d, 1748 + r_d), fill=col)
+    hd.rounded_rectangle((W // 2 - 290, 1780, W // 2 + 290, 1830), radius=25, fill=(15, 23, 42, 215), outline=(255, 255, 255, 70), width=1)
+    hd.text((W // 2, 1805), "t.me/UPSC_PCS_Auto  •  Daily PDFs & PYQs", font=f_lbl, fill=(226, 232, 240, 255), anchor="mm")
+    hud.save(out_png)
+
+
+def render_manim_scene_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    manim_bin = shutil.which("manim")
+    if not api_key or not manim_bin:
+        print(f"Slide {idx+1}: Manim/Gemini unavailable, using 2.5D motion fallback.")
+        render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip)
+        return
+
+    code = _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key)
+    rendered_mp4 = None
+    for attempt in range(2):
+        if not code:
+            break
+        py_path = f"manim_scene_{idx}.py"
+        with open(py_path, "w", encoding="utf-8") as f:
+            f.write(code)
+        try:
+            res = subprocess.run(
+                [manim_bin, "-ql", "--fps", str(FPS), "-r", f"{W},{H}", "--disable_caching", py_path, "AutoScene"],
+                capture_output=True, text=True, timeout=90
+            )
+        except subprocess.TimeoutExpired:
+            print(f"Slide {idx+1} Manim timed out; using fallback.")
+            break
+        # Locate rendered mp4 in media/videos/manim_scene_{idx}/...
+        cand_mp4 = None
+        search_root = os.path.join("media", "videos", f"manim_scene_{idx}")
+        if os.path.exists(search_root):
+            for r_dir, _, files in os.walk(search_root):
+                for fn in files:
+                    if fn.endswith(".mp4") and "partial_movie_files" not in r_dir:
+                        cand_mp4 = os.path.join(r_dir, fn)
+                        break
+        if res.returncode == 0 and cand_mp4 and os.path.exists(cand_mp4):
+            rendered_mp4 = cand_mp4
+            break
+        err_msg = (res.stderr or res.stdout or "Unknown Manim error")[-1000:]
+        print(f"Slide {idx+1} Manim attempt {attempt+1} error: {err_msg[:220]}")
+        if attempt == 0:
+            code = _gemini_generate_manim_code(idx, title, slide, clip_dur, api_key, fix_err=err_msg, prev_code=code)
+
+    if not rendered_mp4:
+        print(f"Slide {idx+1}: Manim fallback to 2.5D motion engine.")
+        render_25d_animated_clip(idx, total, title, slide, theme_cfg, bg_img_path, clip_dur, out_clip)
+        return
+
+    hud_png = f"manim_hud_{idx}.png"
+    _build_manim_hud_png(idx, total, title, theme_cfg, hud_png)
+    # Pad/trim Manim clip to exact clip_dur at 30fps and overlay HUD
+    subprocess.run([
+        "ffmpeg", "-y", "-i", rendered_mp4, "-loop", "1", "-i", hud_png,
+        "-filter_complex",
+        f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=#0A0F1E,"
+        f"fps={FPS},tpad=stop_mode=clone:stop_duration=15[base];"
+        f"[1:v]scale={W}:{H},format=rgba[hud];"
+        f"[base][hud]overlay=0:0,format=yuv420p[v]",
+        "-map", "[v]", "-t", f"{clip_dur:.2f}", "-r", str(FPS),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", out_clip
+    ], check=True)
+    print(f"Slide {idx+1}: Rendered custom Manim animation ({clip_dur:.1f}s)")
+
+
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
     directed_prompt = (
@@ -1015,7 +1144,7 @@ def main():
             bg_inputs = ["-loop", "1", "-i", media_path]
 
         if style == "2.5d":
-            render_25d_animated_clip(i, n, title, s, theme_cfg, media_path, clip_dur, clip)
+            render_manim_scene_clip(i, n, title, s, theme_cfg, media_path, clip_dur, clip)
         else:
             ov = f"ov_{i}.png"
             build_overlay_png(i, n, title, s, theme_cfg, layout, ov)

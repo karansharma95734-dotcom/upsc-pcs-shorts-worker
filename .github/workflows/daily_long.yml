@@ -30,7 +30,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install --no-cache-dir kokoro-onnx soundfile numpy piper-tts gTTS pillow requests google-api-python-client google-auth-oauthlib
+          pip install --no-cache-dir edge-tts soundfile numpy gTTS pillow requests google-api-python-client google-auth-oauthlib
 
       - name: Render 16:9 Long-Form Video & 1280x720 Thumbnail
         env:

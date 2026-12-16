@@ -353,8 +353,8 @@ def build_thumbnail(title, hook, theme_cfg, bg_path, out_jpg="thumbnail.jpg"):
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
     directed_prompt = (
-        "Read aloud as a warm, calm, articulate human UPSC & PCS educator speaking at a natural, "
-        "unhurried documentary pace with clear pauses between points:\n\n" + text
+        "Read aloud in natural, warm, conversational Indian Hindi (like an experienced UPSC & PCS teacher) "
+        "speaking at a calm, unhurried documentary pace with clear pauses between points:\n\n" + text
     )
     r = requests.post(
         url,
@@ -397,25 +397,27 @@ def generate_chapter_voice(text, title, idx, out_wav):
             print(f"Chapter {idx+1} Gemini TTS fallback: {e}")
 
     try:
-        import soundfile as sf
-        from kokoro_onnx import Kokoro
-        model_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
-        voices_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-        if not os.path.exists("kokoro-v1.0.int8.onnx"):
-            with open("kokoro-v1.0.int8.onnx", "wb") as f:
-                f.write(requests.get(model_url, timeout=60).content)
-        if not os.path.exists("voices-v1.0.bin"):
-            with open("voices-v1.0.bin", "wb") as f:
-                f.write(requests.get(voices_url, timeout=45).content)
-        kokoro = Kokoro("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
-        samples, sr = kokoro.create(text, voice="bm_george", speed=0.90, lang="en-gb")
-        sf.write(out_wav, samples, sr)
-        return
+        import asyncio
+        import edge_tts
+
+        h = int(hashlib.md5(title.encode()).hexdigest()[:2], 16)
+        hi_voice = "hi-IN-MadhurNeural" if h % 2 == 0 else "hi-IN-SwaraNeural"
+        mp3_tmp = f"long_edge_{idx}.mp3"
+
+        async def _run_edge():
+            comm = edge_tts.Communicate(text, hi_voice, rate="-4%")
+            await comm.save(mp3_tmp)
+
+        asyncio.run(_run_edge())
+        if os.path.exists(mp3_tmp) and os.path.getsize(mp3_tmp) > 2000:
+            subprocess.run(["ffmpeg", "-y", "-i", mp3_tmp, "-ar", "24000", "-ac", "1", out_wav], check=True)
+            print(f"Chapter {idx+1}: Edge-TTS Hindi ({hi_voice})")
+            return
     except Exception as e:
-        print(f"Kokoro fallback to gTTS: {e}")
+        print(f"Edge-TTS Hindi fallback to gTTS: {e}")
 
     from gtts import gTTS
-    gTTS(text=text, lang="en", tld="co.in", slow=False).save(f"long_v_{idx}.mp3")
+    gTTS(text=text, lang="hi", slow=False).save(f"long_v_{idx}.mp3")
     subprocess.run(["ffmpeg", "-y", "-i", f"long_v_{idx}.mp3", out_wav], check=True)
 
 

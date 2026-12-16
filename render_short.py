@@ -1043,8 +1043,8 @@ def render_threejs_25d_clip(idx, total, title, slide, theme_cfg, bg_img_path, cl
 def _gemini_tts_chunk(text, voice_name, api_key, out_wav):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
     directed_prompt = (
-        "Read aloud as a warm, calm, articulate human UPSC mentor speaking at a natural, "
-        "unhurried, engaging documentary pace with clear pauses between sentences:\n\n" + text
+        "Read aloud in natural, warm, conversational Indian Hindi (like an experienced UPSC & PCS teacher) "
+        "speaking at a calm, clear, engaging pace with natural pauses between sentences:\n\n" + text
     )
     r = requests.post(
         url,
@@ -1094,39 +1094,34 @@ def generate_segment_voiceover(text, title, seg_idx, out_wav):
             print(f"Segment {seg_idx+1} Gemini TTS fallback: {e}")
 
     try:
-        import soundfile as sf
-        from kokoro_onnx import Kokoro
+        import asyncio
+        import edge_tts
 
-        model_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
-        voices_url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-        if not os.path.exists("kokoro-v1.0.int8.onnx"):
-            with open("kokoro-v1.0.int8.onnx", "wb") as f:
-                f.write(requests.get(model_url, timeout=60).content)
-        if not os.path.exists("voices-v1.0.bin"):
-            with open("voices-v1.0.bin", "wb") as f:
-                f.write(requests.get(voices_url, timeout=45).content)
-
-        kokoro = Kokoro("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
         h = int(hashlib.md5(title.encode()).hexdigest()[:2], 16)
-        voice, lang = ("af_heart", "en-us") if h % 2 == 0 else ("bm_george", "en-gb")
-        # Calm, unhurried pace (0.90x instead of 1.04x)
-        samples, sample_rate = kokoro.create(text, voice=voice, speed=0.90, lang=lang)
-        sf.write(out_wav, samples, sample_rate)
-        if os.path.exists(out_wav) and os.path.getsize(out_wav) > 5000:
-            print(f"Segment {seg_idx+1}: Kokoro-82M ({voice}, 0.90x)")
+        hi_voice = "hi-IN-MadhurNeural" if h % 2 == 0 else "hi-IN-SwaraNeural"
+        mp3_tmp = f"edge_tmp_{seg_idx}.mp3"
+
+        async def _run_edge():
+            comm = edge_tts.Communicate(text, hi_voice, rate="-4%")
+            await comm.save(mp3_tmp)
+
+        asyncio.run(_run_edge())
+        if os.path.exists(mp3_tmp) and os.path.getsize(mp3_tmp) > 2000:
+            subprocess.run(["ffmpeg", "-y", "-i", mp3_tmp, "-ar", "24000", "-ac", "1", out_wav], check=True)
+            print(f"Segment {seg_idx+1}: Edge-TTS Hindi ({hi_voice})")
             return
     except Exception as e:
-        print(f"Kokoro fallback to Piper: {e}")
+        print(f"Edge-TTS Hindi fallback to gTTS: {e}")
 
     from gtts import gTTS
-    gTTS(text=text, lang="en", tld="co.in", slow=False).save(f"voice_tmp_{seg_idx}.mp3")
+    gTTS(text=text, lang="hi", slow=False).save(f"voice_tmp_{seg_idx}.mp3")
     subprocess.run(["ffmpeg", "-y", "-i", f"voice_tmp_{seg_idx}.mp3", out_wav], check=True)
 
 
 def split_narration_into_segments(narration, slide_narrations, n):
     if isinstance(slide_narrations, list) and len(slide_narrations) >= n:
         return [str(x).strip() for x in slide_narrations[:n]]
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", narration.strip()) if s.strip()]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", narration.strip()) if s.strip()]
     if len(sentences) >= n:
         groups = [[] for _ in range(n)]
         for idx, s in enumerate(sentences):

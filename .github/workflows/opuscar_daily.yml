@@ -13,7 +13,7 @@ on:
         description: "Video format: 9x16 (Short) | 16x9 (Long) | both"
         default: "9x16"
       publish:
-        description: "Upload live to YouTube (true/false)"
+        description: "Upload live to YouTube & Instagram (true/false)"
         default: "false"
 
 permissions:
@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends chromium ffmpeg fonts-noto-core || \
           sudo apt-get install -y --no-install-recommends chromium-browser ffmpeg fonts-noto-core
-          pip install --quiet websockets google-api-python-client google-auth edge-tts
+          pip install --quiet websockets google-api-python-client google-auth edge-tts requests
 
       - name: Plan trilingual explainer and rotate style
         env:
@@ -59,11 +59,15 @@ jobs:
           name: youtube-explainers
           path: out/*.mp4
 
-      - name: Upload to YouTube
+      - name: Upload to YouTube & Instagram
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YT_PRIVACY: "public"
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
         run: |

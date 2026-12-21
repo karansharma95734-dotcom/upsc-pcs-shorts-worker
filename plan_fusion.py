@@ -2,12 +2,11 @@
 for the 5-skill fusion UPSC/PCS illustrated ink-wash video worker.
 
 Outputs: out/beats.json
-Uses GEMINI_API_KEY with 3-attempt retry/backoff across gemini-3.5-flash-lite
-and gemini-3.8-flash.
+Uses GEMINI_API_KEY with retry/backoff and automatic model-list fallback so
+deprecated/404 model IDs never break the GitHub Actions run.
 """
 import json
 import os
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -18,7 +17,15 @@ OUT_JSON = os.path.join(OUT_DIR, "beats.json")
 
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TOPIC = os.environ.get("TOPIC", "1857 Revolt and British Retaliation").strip()
-MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+
+# Preferred models first; additional live models are discovered automatically on 404
+PREFERRED_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+]
 
 STYLE_LOCK = (
     "Hand-drawn 2D illustrated comic art style inspired by Japanese ink-wash sumi-e "
@@ -28,11 +35,36 @@ STYLE_LOCK = (
 )
 
 
+def discover_models() -> list:
+    """Query Gemini ListModels endpoint to find live generateContent flash models."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={API_KEY}"
+    try:
+        with urllib.request.urlopen(url, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        found = []
+        for m in data.get("models", []):
+            methods = m.get("supportedGenerationMethods", [])
+            name = m.get("name", "").replace("models/", "")
+            if "generateContent" in methods and "flash" in name and "tts" not in name and "image" not in name:
+                found.append(name)
+        print(f"[info] Discovered live Gemini flash models: {found}")
+        return found
+    except Exception as e:
+        print(f"[warn] Could not list models dynamically: {e}")
+        return []
+
+
 def call_gemini(prompt: str) -> str:
     if not API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not set")
-    last_err = None
-    for model in MODELS:
+
+    candidates = list(PREFERRED_MODELS)
+    for m in discover_models():
+        if m not in candidates:
+            candidates.append(m)
+
+    errors = []
+    for model in candidates:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={API_KEY}"
@@ -44,6 +76,7 @@ def call_gemini(prompt: str) -> str:
                 "responseMimeType": "application/json",
             },
         }).encode("utf-8")
+
         for attempt, wait_s in enumerate((5, 12, 25), start=1):
             req = urllib.request.Request(
                 url,
@@ -54,20 +87,31 @@ def call_gemini(prompt: str) -> str:
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
+                print(f"[ok] Storyboard generated using model: {model}")
                 return data["candidates"][0]["content"]["parts"][0]["text"]
             except urllib.error.HTTPError as e:
-                last_err = f"{model} HTTP {e.code}"
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", errors="ignore")[:180]
+                except Exception:
+                    pass
+                msg = f"{model} HTTP {e.code} ({body.strip()})"
+                print(f"[warn] attempt {attempt}: {msg}")
+                errors.append(msg)
                 if e.code in (429, 500, 502, 503, 504) and attempt < 3:
                     time.sleep(wait_s)
                     continue
                 break
             except Exception as e:
-                last_err = f"{model}: {e}"
+                msg = f"{model}: {e}"
+                print(f"[warn] attempt {attempt}: {msg}")
+                errors.append(msg)
                 if attempt < 3:
                     time.sleep(wait_s)
                     continue
                 break
-    raise RuntimeError(f"All Gemini attempts failed: {last_err}")
+
+    raise RuntimeError("All Gemini attempts failed: " + " | ".join(errors[-4:]))
 
 
 def build_prompt(topic: str) -> str:
@@ -108,7 +152,6 @@ Rules:
 
 def main():
     raw = call_gemini(build_prompt(TOPIC))
-    # Strip markdown fences if returned
     txt = raw.strip()
     if txt.startswith("```"):
         txt = txt.split("\n", 1)[1]

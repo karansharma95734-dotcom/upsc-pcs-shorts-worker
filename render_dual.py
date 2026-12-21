@@ -11,7 +11,7 @@ import websockets
 
 CHROME = shutil.which("chromium") or shutil.which("google-chrome") or "/usr/bin/chromium"
 FPS = 24
-TTS_VOICE = os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural")
+TTS_VOICE = os.environ.get("TTS_VOICE", "hi-IN-MadhurNeural")
 OUTPUT_FORMAT = os.environ.get("OUTPUT_FORMAT", "9x16").strip().lower()  # 9x16 | 16x9 | both
 
 

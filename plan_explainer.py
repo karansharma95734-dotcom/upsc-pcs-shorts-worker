@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 from style_rotator import pick_next_style
 
@@ -27,19 +29,34 @@ def call_gemini(prompt: str) -> dict:
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.5},
     }
     last_err = None
+    delays = [5, 12, 25]
     for model in dict.fromkeys(MODELS):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-        req = urllib.request.Request(
-            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            print(f"Planned successfully with {model}")
-            return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-        except Exception as e:
-            print(f"Model {model} failed: {e}")
-            last_err = e
+        for attempt in range(1, 4):
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                print(f"Planned successfully with {model} (attempt {attempt})")
+                return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+            except urllib.error.HTTPError as e:
+                print(f"Model {model} attempt {attempt}/3 HTTP {e.code}: {e.reason}")
+                last_err = e
+                if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    wait_s = delays[attempt - 1]
+                    print(f"Retrying in {wait_s}s...")
+                    time.sleep(wait_s)
+                    continue
+                break
+            except Exception as e:
+                print(f"Model {model} attempt {attempt}/3 failed: {e}")
+                last_err = e
+                if attempt < 3:
+                    wait_s = delays[attempt - 1]
+                    print(f"Retrying in {wait_s}s...")
+                    time.sleep(wait_s)
     raise last_err
 
 

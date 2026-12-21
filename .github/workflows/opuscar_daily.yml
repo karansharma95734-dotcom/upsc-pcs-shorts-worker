@@ -59,6 +59,18 @@ jobs:
           name: youtube-explainers
           path: out/*.mp4
 
+      - name: Host 9:16 MP4 on GitHub Release CDN (for Instagram Reels)
+        if: ${{ github.event.inputs.publish == 'true' && (github.event.inputs.output_format == '9x16' || github.event.inputs.output_format == 'both' || github.event.inputs.output_format == '') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f out/explainer_9x16.mp4 ]; then
+            gh release view ig-reel-latest >/dev/null 2>&1 || \
+              gh release create ig-reel-latest --title "Latest IG Reel" --notes "Rolling direct-MP4 asset for Instagram Reels upload"
+            gh release upload ig-reel-latest out/explainer_9x16.mp4 --clobber
+            echo "REEL_VIDEO_URL=https://github.com/${{ github.repository }}/releases/download/ig-reel-latest/explainer_9x16.mp4" >> "$GITHUB_ENV"
+          fi
+
       - name: Upload to YouTube & Instagram
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}

@@ -1,4 +1,4 @@
-"""Uploads rendered YouTube video(s) + Instagram Reels (for 9:16 Shorts) + Telegram alert."""
+"""Uploads rendered YouTube video(s) + Instagram Reels (with video_url fallback) + Telegram alert."""
 import json
 import os
 import sys
@@ -48,6 +48,23 @@ def upload_youtube(video_path: str, title: str, description: str, is_short: bool
     return url
 
 
+def _upload_temp_public_url(video_path: str) -> str:
+    """Uploads a 1-hour temporary public MP4 URL for Instagram's video_url fallback."""
+    with open(video_path, "rb") as vf:
+        r = requests.post(
+            "https://litterbox.catbox.moe/resources/internals/api.php",
+            data={"reqtype": "fileupload", "time": "1h"},
+            files={"fileToUpload": ("reel.mp4", vf, "video/mp4")},
+            timeout=120,
+        )
+    url = r.text.strip()
+    if r.status_code == 200 and url.startswith("https://"):
+        print("Temp Reel URL ready:", url)
+        return url
+    print("Temp host upload failed:", r.status_code, url[:200])
+    return ""
+
+
 def upload_instagram_reel(video_path: str, caption: str):
     ig_id = os.environ.get("IG_USER_ID", "").strip()
     token = os.environ.get("META_ACCESS_TOKEN", "").strip()
@@ -58,39 +75,74 @@ def upload_instagram_reel(video_path: str, caption: str):
         print(f"IG Reel file missing: {video_path}")
         return None
 
+    cid = None
     file_size = os.path.getsize(video_path)
-    r_init = requests.post(
-        f"https://graph.facebook.com/v22.0/{ig_id}/media",
-        data={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": caption,
-            "share_to_feed": "true",
-            "access_token": token,
-        },
-        timeout=30,
-    ).json()
-    cid = r_init.get("id")
-    upload_uri = r_init.get("uri")
-    if not (cid and upload_uri):
-        print("IG Resumable init failed:", r_init)
-        return None
 
-    with open(video_path, "rb") as vf:
-        up_res = requests.post(
-            upload_uri,
-            headers={
-                "Authorization": f"OAuth {token}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
+    # 1. Try direct resumable upload first
+    try:
+        r_init = requests.post(
+            f"https://graph.facebook.com/v22.0/{ig_id}/media",
+            data={
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": token,
             },
-            data=vf.read(),
-            timeout=180,
+            timeout=30,
         ).json()
-    print("IG Resumable upload response:", up_res)
-    if up_res.get("success") is not True:
-        print("IG Resumable upload failed:", up_res)
+        cid = r_init.get("id")
+        upload_uri = r_init.get("uri")
+        if cid and upload_uri:
+            with open(video_path, "rb") as vf:
+                up_res = requests.post(
+                    upload_uri,
+                    headers={
+                        "Authorization": f"OAuth {token}",
+                        "offset": "0",
+                        "file_size": str(file_size),
+                        "Content-Type": "application/octet-stream",
+                    },
+                    data=vf.read(),
+                    timeout=180,
+                ).json()
+            print("IG Resumable upload response:", up_res)
+            if up_res.get("success") is not True:
+                print("IG Resumable upload failed; switching to video_url fallback.")
+                cid = None
+        else:
+            print("IG Resumable init failed; switching to video_url fallback:", r_init)
+            cid = None
+    except Exception as re_err:
+        print("IG Resumable exception; switching to video_url fallback:", re_err)
+        cid = None
+
+    # 2. Fallback: public video_url upload
+    if not cid:
+        video_url = os.environ.get("REEL_VIDEO_URL", "").strip() or _upload_temp_public_url(video_path)
+        if not video_url:
+            print("IG Reel upload failed: no video_url available.")
+            return None
+        for c_try in range(3):
+            r1 = requests.post(
+                f"https://graph.facebook.com/v22.0/{ig_id}/media",
+                data={
+                    "media_type": "REELS",
+                    "video_url": video_url,
+                    "caption": caption,
+                    "share_to_feed": "true",
+                    "access_token": token,
+                },
+                timeout=30,
+            ).json()
+            cid = r1.get("id")
+            if cid:
+                break
+            print(f"IG Reel URL container attempt {c_try + 1}/3 failed:", r1)
+            time.sleep(10)
+
+    if not cid:
+        print("IG Reel upload failed: could not create media container.")
         return None
 
     finished = False

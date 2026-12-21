@@ -1,7 +1,10 @@
 """plan_fusion.py — Generate a 7-beat second-person narrative storyboard JSON
 for the 5-skill fusion UPSC/PCS illustrated ink-wash video worker.
 
-Outputs: out/beats.json
+Outputs:
+- out/beats.json (read by render_fusion.py)
+- build/scene_plan.json (compatibility copy read by upload_youtube.py)
+
 Uses GEMINI_API_KEY with retry/backoff and automatic model-list fallback so
 deprecated/404 model IDs never break the GitHub Actions run.
 """
@@ -12,8 +15,12 @@ import urllib.error
 import urllib.request
 
 OUT_DIR = "out"
+BUILD_DIR = "build"
 os.makedirs(OUT_DIR, exist_ok=True)
+os.makedirs(BUILD_DIR, exist_ok=True)
+
 OUT_JSON = os.path.join(OUT_DIR, "beats.json")
+LEGACY_PLAN_JSON = os.path.join(BUILD_DIR, "scene_plan.json")
 
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TOPIC = os.environ.get("TOPIC", "1857 Revolt and British Retaliation").strip()
@@ -127,6 +134,7 @@ Return STRICT JSON matching this exact schema:
   "youtube_title": "Catchy SEO title under 85 chars with Hindi+English hook",
   "youtube_description": "Concise 2-paragraph summary + UPSC Prelims note + hashtags",
   "instagram_caption": "Engaging short Reels caption with hashtags",
+  "tags": ["UPSC", "PunjabPCS", "History", "Prelims", "UPSC_PCS_Auto"],
   "beats": [
     {{
       "num": "01",
@@ -160,9 +168,28 @@ def main():
     plan = json.loads(txt)
     if "beats" not in plan or len(plan["beats"]) < 5:
         raise ValueError("Invalid beats JSON returned by Gemini")
+
+    # Add legacy compatibility keys expected by existing upload_youtube.py
+    title = plan.get("youtube_title") or plan.get("title") or TOPIC
+    desc = plan.get("youtube_description") or plan.get("description") or TOPIC
+    ig_cap = plan.get("instagram_caption") or plan.get("caption") or f"{title}\n\n#UPSC #PunjabPCS"
+    tags = plan.get("tags") or ["UPSC", "PunjabPCS", "History", "Prelims"]
+
+    plan["title"] = title
+    plan["youtube_title"] = title
+    plan["description"] = desc
+    plan["youtube_description"] = desc
+    plan["caption"] = ig_cap
+    plan["instagram_caption"] = ig_cap
+    plan["tags"] = tags
+    plan["topic"] = plan.get("topic") or TOPIC
+
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=2)
-    print(f"Saved storyboard plan ({len(plan['beats'])} beats) -> {OUT_JSON}")
+    with open(LEGACY_PLAN_JSON, "w", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False, indent=2)
+
+    print(f"Saved storyboard plan ({len(plan['beats'])} beats) -> {OUT_JSON} & {LEGACY_PLAN_JSON}")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import urllib.request
 from style_rotator import pick_next_style
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 DEFAULT_TOPICS = [
     "Types of Majorities in Parliament (Simple, Absolute, Effective, Special Art. 249/368/61)",

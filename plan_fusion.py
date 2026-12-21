@@ -3,7 +3,7 @@ for the 5-skill fusion UPSC/PCS illustrated ink-wash video worker.
 
 Outputs:
 - out/beats.json (read by render_fusion.py)
-- build/scene_plan.json (compatibility copy read by upload_youtube.py)
+- build/scene_plan.json (full legacy alias copy read by upload_youtube.py)
 
 Uses GEMINI_API_KEY with retry/backoff and automatic model-list fallback so
 deprecated/404 model IDs never break the GitHub Actions run.
@@ -25,7 +25,6 @@ LEGACY_PLAN_JSON = os.path.join(BUILD_DIR, "scene_plan.json")
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TOPIC = os.environ.get("TOPIC", "1857 Revolt and British Retaliation").strip()
 
-# Preferred models first; additional live models are discovered automatically on 404
 PREFERRED_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
@@ -169,20 +168,42 @@ def main():
     if "beats" not in plan or len(plan["beats"]) < 5:
         raise ValueError("Invalid beats JSON returned by Gemini")
 
-    # Add legacy compatibility keys expected by existing upload_youtube.py
-    title = plan.get("youtube_title") or plan.get("title") or TOPIC
-    desc = plan.get("youtube_description") or plan.get("description") or TOPIC
-    ig_cap = plan.get("instagram_caption") or plan.get("caption") or f"{title}\n\n#UPSC #PunjabPCS"
-    tags = plan.get("tags") or ["UPSC", "PunjabPCS", "History", "Prelims"]
+    # Populate ALL legacy key aliases expected by existing upload_youtube.py
+    title = str(plan.get("youtube_title") or plan.get("yt_title") or plan.get("title") or TOPIC)[:95]
+    desc = str(plan.get("youtube_description") or plan.get("yt_description") or plan.get("description") or TOPIC)
+    ig_cap = str(plan.get("instagram_caption") or plan.get("ig_caption") or plan.get("caption") or f"{title}\n\n#UPSC #PunjabPCS")
+    tags = plan.get("tags") or plan.get("yt_tags") or ["UPSC", "PunjabPCS", "History", "Prelims", "UPSC_PCS_Auto"]
+    full_script = " ".join(b.get("hi_narration", "") for b in plan["beats"]).strip()
 
+    # Title aliases
     plan["title"] = title
+    plan["yt_title"] = title
     plan["youtube_title"] = title
+    plan["short_title"] = title
+    plan["video_title"] = title
+
+    # Description aliases
     plan["description"] = desc
+    plan["yt_desc"] = desc
+    plan["yt_description"] = desc
     plan["youtube_description"] = desc
+    plan["desc"] = desc
+    plan["summary"] = desc
+
+    # Instagram caption aliases
     plan["caption"] = ig_cap
+    plan["ig_caption"] = ig_cap
     plan["instagram_caption"] = ig_cap
+    plan["reel_caption"] = ig_cap
+
+    # Tag & script aliases
     plan["tags"] = tags
+    plan["yt_tags"] = tags
+    plan["hashtags"] = " ".join(t if str(t).startswith("#") else f"#{t}" for t in tags)
     plan["topic"] = plan.get("topic") or TOPIC
+    plan["hook"] = plan["beats"][0].get("hi_narration", "")
+    plan["script"] = full_script
+    plan["hi_narration"] = full_script
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=2)

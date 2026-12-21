@@ -1,7 +1,9 @@
-"""Uploads rendered YouTube video(s) via YouTube Data API v3."""
+"""Uploads rendered YouTube video(s) + Instagram Reels (for 9:16 Shorts) + Telegram alert."""
 import json
 import os
 import sys
+import time
+import requests
 
 OUTPUT_FORMAT = os.environ.get("OUTPUT_FORMAT", "9x16").strip().lower()  # 9x16 | 16x9 | both
 
@@ -24,18 +26,131 @@ def upload_youtube(video_path: str, title: str, description: str, is_short: bool
         token_uri="https://oauth2.googleapis.com/token",
     )
     yt = build("youtube", "v3", credentials=creds)
+    yt_title = (f"{title} #Shorts")[:100] if is_short else title[:100]
+    if is_short and "#shorts" not in title.lower():
+        yt_title = (f"{title[:90]} #Shorts")[:100]
     body = {
         "snippet": {
-            "title": (f"{title} #Shorts")[:100] if is_short else title[:100],
+            "title": yt_title,
             "description": description,
             "categoryId": "27",  # Education
         },
-        "status": {"privacyStatus": os.environ.get("YT_PRIVACY", "public")},
+        "status": {
+            "privacyStatus": os.environ.get("YT_PRIVACY", "public"),
+            "selfDeclaredMadeForKids": False,
+        },
     }
     media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True)
     resp = yt.videos().insert(part="snippet,status", body=body, media_body=media).execute()
-    kind = "Short" if is_short else "16:9"
-    print(f"YouTube {kind} uploaded: https://youtu.be/{resp['id']}")
+    vid_id = resp["id"]
+    url = f"https://youtube.com/shorts/{vid_id}" if is_short else f"https://youtu.be/{vid_id}"
+    print(f"YouTube {'Short' if is_short else '16:9'} uploaded: {url}")
+    return url
+
+
+def upload_instagram_reel(video_path: str, caption: str):
+    ig_id = os.environ.get("IG_USER_ID", "").strip()
+    token = os.environ.get("META_ACCESS_TOKEN", "").strip()
+    if not (ig_id and token):
+        print("Instagram credentials missing; skipping IG Reels upload.")
+        return None
+    if not os.path.exists(video_path):
+        print(f"IG Reel file missing: {video_path}")
+        return None
+
+    file_size = os.path.getsize(video_path)
+    r_init = requests.post(
+        f"https://graph.facebook.com/v22.0/{ig_id}/media",
+        data={
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": caption,
+            "share_to_feed": "true",
+            "access_token": token,
+        },
+        timeout=30,
+    ).json()
+    cid = r_init.get("id")
+    upload_uri = r_init.get("uri")
+    if not (cid and upload_uri):
+        print("IG Resumable init failed:", r_init)
+        return None
+
+    with open(video_path, "rb") as vf:
+        up_res = requests.post(
+            upload_uri,
+            headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0",
+                "file_size": str(file_size),
+                "Content-Type": "application/octet-stream",
+            },
+            data=vf.read(),
+            timeout=180,
+        ).json()
+    print("IG Resumable upload response:", up_res)
+    if up_res.get("success") is not True:
+        print("IG Resumable upload failed:", up_res)
+        return None
+
+    finished = False
+    for attempt in range(36):
+        time.sleep(5)
+        st = requests.get(
+            f"https://graph.facebook.com/v22.0/{cid}",
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=30,
+        ).json()
+        code = st.get("status_code")
+        if code == "FINISHED":
+            finished = True
+            break
+        if code == "ERROR":
+            print("IG Reel processing error:", st)
+            return None
+        if attempt % 6 == 5:
+            print(f"Waiting for IG Reel processing ({(attempt + 1) * 5}s): {code}")
+
+    if not finished:
+        print("IG Reel did not finish within 180s; attempting publish anyway.")
+
+    time.sleep(3)
+    pub = {}
+    for pub_try in range(4):
+        pub = requests.post(
+            f"https://graph.facebook.com/v22.0/{ig_id}/media_publish",
+            data={"creation_id": cid, "access_token": token},
+            timeout=30,
+        ).json()
+        err = pub.get("error") or {}
+        if err.get("code") == 9007 or err.get("error_subcode") == 2207027:
+            print(f"IG Reel still settling (attempt {pub_try + 1}/4), retrying in 10s...")
+            time.sleep(10)
+            continue
+        break
+
+    print("Published IG Reel:", pub)
+    return pub.get("id")
+
+
+def notify_telegram(yt_url, ig_id, title, is_short: bool):
+    bot = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not (bot and chat):
+        return
+    label = "Opuscar Short" if is_short else "Opuscar 16:9 Video"
+    lines = [f"🎬 <b>{label} Published:</b> {title}"]
+    if yt_url:
+        lines.append(f"▶️ YouTube: {yt_url}")
+    if ig_id:
+        lines.append(f"📸 Instagram Reel ID: <code>{ig_id}</code>")
+    if not yt_url and not ig_id:
+        lines.append("⚠️ Upload failed — check GitHub Actions logs.")
+    requests.post(
+        f"https://api.telegram.org/bot{bot}/sendMessage",
+        data={"chat_id": chat, "text": "\n".join(lines), "parse_mode": "HTML"},
+        timeout=20,
+    )
 
 
 if __name__ == "__main__":
@@ -47,14 +162,26 @@ if __name__ == "__main__":
         targets.append(("out/explainer_16x9.mp4", False))
 
     if "--publish" not in sys.argv:
-        print(f"[DRY RUN] Verified videos ready for YouTube (format={OUTPUT_FORMAT}):")
+        print(f"[DRY RUN] Verified videos ready (format={OUTPUT_FORMAT}):")
         for path, is_short in targets:
-            print(f"  {'Short (9:16)' if is_short else 'Full (16:9)'}: {path}")
-        print("  Title:      ", plan["yt_title"])
+            print(f"  {'Short (9:16) -> YT + IG' if is_short else 'Full (16:9) -> YT'}: {path}")
+        print("  Title:", plan["yt_title"])
         sys.exit(0)
 
     if not targets:
         raise RuntimeError(f"No rendered MP4 found for OUTPUT_FORMAT={OUTPUT_FORMAT}")
 
+    caption = f"{plan['yt_title']}\n\n{plan['yt_description']}\n#UPSC #PunjabPCS #Reels #IAS #PCS"
     for path, is_short in targets:
-        upload_youtube(path, plan["yt_title"], plan["yt_description"], is_short=is_short)
+        yt_url = None
+        ig_id = None
+        try:
+            yt_url = upload_youtube(path, plan["yt_title"], plan["yt_description"], is_short=is_short)
+        except Exception as e:
+            print("YouTube upload error:", e)
+        if is_short:
+            try:
+                ig_id = upload_instagram_reel(path, caption)
+            except Exception as e:
+                print("Instagram upload error:", e)
+        notify_telegram(yt_url, ig_id, plan["yt_title"], is_short=is_short)

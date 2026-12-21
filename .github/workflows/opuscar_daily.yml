@@ -74,6 +74,7 @@ jobs:
       - name: Publish to YouTube / Instagram / Telegram
         if: github.event.inputs.publish == 'true'
         env:
+          PUBLISH: ${{ github.event.inputs.publish || 'true' }}
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}

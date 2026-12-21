@@ -1,0 +1,126 @@
+"""plan_fusion.py — Generate a 7-beat second-person narrative storyboard JSON
+for the 5-skill fusion UPSC/PCS illustrated ink-wash video worker.
+
+Outputs: out/beats.json
+Uses GEMINI_API_KEY with 3-attempt retry/backoff across gemini-3.5-flash-lite
+and gemini-3.8-flash.
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+OUT_DIR = "out"
+os.makedirs(OUT_DIR, exist_ok=True)
+OUT_JSON = os.path.join(OUT_DIR, "beats.json")
+
+API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+TOPIC = os.environ.get("TOPIC", "1857 Revolt and British Retaliation").strip()
+MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+
+STYLE_LOCK = (
+    "Hand-drawn 2D illustrated comic art style inspired by Japanese ink-wash sumi-e "
+    "and educational history explainer cartoons, thick clean dark ink outlines, "
+    "muted warm watercolor earth tones on textured aged parchment paper, expressive "
+    "stylized figures, zero text, zero labels, zero speech bubbles, zero watermarks."
+)
+
+
+def call_gemini(prompt: str) -> str:
+    if not API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    last_err = None
+    for model in MODELS:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={API_KEY}"
+        )
+        payload = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.7,
+                "responseMimeType": "application/json",
+            },
+        }).encode("utf-8")
+        for attempt, wait_s in enumerate((5, 12, 25), start=1):
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except urllib.error.HTTPError as e:
+                last_err = f"{model} HTTP {e.code}"
+                if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(wait_s)
+                    continue
+                break
+            except Exception as e:
+                last_err = f"{model}: {e}"
+                if attempt < 3:
+                    time.sleep(wait_s)
+                    continue
+                break
+    raise RuntimeError(f"All Gemini attempts failed: {last_err}")
+
+
+def build_prompt(topic: str) -> str:
+    return f"""You are a master documentary scriptwriter for Indian UPSC & Punjab PCS history videos.
+Create a gripping, second-person ("इमेजिन करो..." style) 7-beat illustrated ink-wash story script for:
+TOPIC: {topic}
+
+Return STRICT JSON matching this exact schema:
+{{
+  "topic": "{topic}",
+  "seal_top": "short 4-char stamp e.g. 1857",
+  "seal_bottom": "short 4-char stamp e.g. 1858",
+  "youtube_title": "Catchy SEO title under 85 chars with Hindi+English hook",
+  "youtube_description": "Concise 2-paragraph summary + UPSC Prelims note + hashtags",
+  "instagram_caption": "Engaging short Reels caption with hashtags",
+  "beats": [
+    {{
+      "num": "01",
+      "label": "Short 2-3 word English chapter title",
+      "date": "SHORT TAG (max 10 chars, e.g. MAY 1857)",
+      "hi_narration": "1 concise dramatic Hindi Devanagari spoken sentence (12-18 words).",
+      "hi_caption": "Ultra-short crisp Hindi Devanagari subtitle (6-10 words).",
+      "mood": "calm | fire | march | storm | barrage | ash | crown",
+      "image_prompt": "One concrete cinematic scene matching the beat. Start with: {STYLE_LOCK}",
+      "kb": [1.0, 1.09, 0.5, 0.5, 0.48, 0.5]
+    }}
+  ]
+}}
+
+Rules:
+- Exactly 7 beats telling a clear beginning -> rising action -> climax -> aftermath -> legacy story arc.
+- Beat 1 MUST hook the viewer in second person ("इमेजिन करो...").
+- Total spoken Hindi across all 7 beats should be ~85-105 words (~40-50 seconds).
+- Use historically accurate UPSC Prelims facts only; no fabrication.
+- Every image_prompt MUST include zero text/labels/watermarks and keep the locked style verbatim.
+"""
+
+
+def main():
+    raw = call_gemini(build_prompt(TOPIC))
+    # Strip markdown fences if returned
+    txt = raw.strip()
+    if txt.startswith("```"):
+        txt = txt.split("\n", 1)[1]
+        if txt.endswith("```"):
+            txt = txt.rsplit("```", 1)[0]
+    plan = json.loads(txt)
+    if "beats" not in plan or len(plan["beats"]) < 5:
+        raise ValueError("Invalid beats JSON returned by Gemini")
+    with open(OUT_JSON, "w", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False, indent=2)
+    print(f"Saved storyboard plan ({len(plan['beats'])} beats) -> {OUT_JSON}")
+
+
+if __name__ == "__main__":
+    main()

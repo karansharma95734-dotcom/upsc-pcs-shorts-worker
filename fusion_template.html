@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>UPSC/PCS 5-Skill Fusion Story Template</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { overflow: hidden; background: #161412; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Dynamic runtime payload injected by render_fusion.py
+const CFG = window.__FUSION_CFG__ || {
+  width: 1280,
+  height: 720,
+  totalDur: 45.0,
+  sealTop: 'UPSC',
+  sealBottom: 'PCS',
+  beats: [],
+  imgUrls: [],
+};
+
+const W = CFG.width;
+const H = CFG.height;
+const IS_PORTRAIT = H > W;
+const TOTAL_DUR = CFG.totalDur;
+const BEATS = CFG.beats;
+
+const canvas = document.getElementById('c');
+canvas.width = W;
+canvas.height = H;
+canvas.style.width = W + 'px';
+canvas.style.height = H + 'px';
+const ctx = canvas.getContext('2d');
+
+const IMGS = [];
+window.__IMAGES_READY__ = false;
+
+if (CFG.imgUrls && CFG.imgUrls.length) {
+  Promise.all(CFG.imgUrls.map(src => new Promise((res) => {
+    if (!src) return res(null);
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = src;
+  }))).then(list => {
+    list.forEach(i => IMGS.push(i));
+    window.__IMAGES_READY__ = true;
+    window.renderFrame(0.5);
+  });
+} else {
+  window.__IMAGES_READY__ = true;
+}
+
+// Deterministic PRNG (Motion Canvas rule: zero Math.random())
+function mulberry32(a) {
+  return function() {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const lerp = (a, b, t) => a + (b - a) * clamp01(t);
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeInOutCubic = x => { x = clamp01(x); return x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3)/2; };
+function springSettle(t) {
+  if (t <= 0) return 0;
+  return 1 - Math.exp(-9.5 * t) * Math.cos(11.0 * t);
+}
+
+const particles = (() => {
+  const rng = mulberry32(185799);
+  return Array.from({length: 55}, () => ({
+    x: rng(), y: rng(), r: 1.1 + rng() * 2.4, sp: 0.03 + rng() * 0.08, ph: rng() * 6.28
+  }));
+})();
+
+function drawFallbackPlate(mood, t) {
+  const palettes = {
+    calm: ['#26282E', '#57524A', '#CFC3AE'],
+    fire: ['#2B1B18', '#7A3324', '#D9A773'],
+    march: ['#B88E68', '#DFCAA8', '#EFE7D6'],
+    storm: ['#23262C', '#484D52', '#8F8B82'],
+    barrage: ['#1D1B19', '#4A362B', '#9E7B60'],
+    ash: ['#7E7A72', '#B5AFA2', '#DED6C6'],
+    crown: ['#2B2F38', '#786D62', '#D8CBB8'],
+  };
+  const pal = palettes[mood] || palettes.calm;
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, pal[0]);
+  g.addColorStop(0.55, pal[1]);
+  g.addColorStop(1, pal[2]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // Subtle drifting mist silhouette
+  for (let i = 0; i < 4; i++) {
+    const cx = ((t * (16 + i * 6) + i * 280) % (W + 400)) - 200;
+    const cy = H * 0.56 + Math.sin(t * 0.4 + i) * 32;
+    const rg = ctx.createRadialGradient(cx, cy, 10, cx, cy, W * 0.25);
+    rg.addColorStop(0, 'rgba(20,18,16,0.22)');
+    rg.addColorStop(1, 'rgba(20,18,16,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath(); ctx.ellipse(cx, cy, W * 0.25, H * 0.08, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawImageKB(img, mood, t, z, fx, fy, alpha = 1, dx = 0, dy = 0) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (!img) {
+    drawFallbackPlate(mood, t);
+    ctx.restore();
+    return;
+  }
+  const ir = img.width / img.height;
+  const cr = W / H;
+  let drawW, drawH;
+  if (ir > cr) {
+    drawH = H * z;
+    drawW = drawH * ir;
+  } else {
+    drawW = W * z;
+    drawH = drawW / ir;
+  }
+  const maxX = Math.max(0, drawW - W);
+  const maxY = Math.max(0, drawH - H);
+  ctx.drawImage(img, -maxX * fx + dx, -maxY * fy + dy, drawW, drawH);
+  ctx.restore();
+}
+
+function drawOpuscarFrame() {
+  const vg = ctx.createRadialGradient(W/2, H/2, Math.min(W, H) * 0.36, W/2, H/2, Math.max(W, H) * 0.65);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(18,15,12,0.36)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  const m = IS_PORTRAIT ? 34 : 24;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(234,226,211,0.34)';
+  ctx.lineWidth = IS_PORTRAIT ? 2 : 1.25;
+  ctx.strokeRect(m, m, W - m * 2, H - m * 2);
+  ctx.strokeStyle = 'rgba(202,168,108,0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(m + 8, m + 8, W - (m + 8) * 2, H - (m + 8) * 2);
+  ctx.restore();
+
+  // Vermilion Hanko seal (top-right)
+  const s = IS_PORTRAIT ? 74 : 46;
+  ctx.save();
+  ctx.translate(W - m - s * 0.9, m + s * 0.95);
+  ctx.rotate(-0.035);
+  ctx.fillStyle = 'rgba(166,43,34,0.94)';
+  ctx.fillRect(-s/2, -s/2, s, s);
+  ctx.strokeStyle = '#EFE6D5';
+  ctx.lineWidth = IS_PORTRAIT ? 2.2 : 1.4;
+  ctx.strokeRect(-s/2 + 4, -s/2 + 4, s - 8, s - 8);
+  ctx.fillStyle = '#EFE6D5';
+  ctx.font = `700 ${Math.round(s * 0.28)}px Georgia, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(CFG.sealTop || 'UPSC', 0, -s * 0.14);
+  ctx.font = `600 ${Math.round(s * 0.22)}px Georgia, serif`;
+  ctx.fillText(CFG.sealBottom || 'PCS', 0, s * 0.18);
+  ctx.restore();
+}
+
+function drawTimelineRail(t, beatIdx) {
+  const railX = IS_PORTRAIT ? 68 : 52;
+  const topY = IS_PORTRAIT ? 240 : 132;
+  const botY = IS_PORTRAIT ? H - 360 : 560;
+  const railH = botY - topY;
+  const prog = clamp01(t / TOTAL_DUR);
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(234,226,211,0.28)';
+  ctx.lineWidth = IS_PORTRAIT ? 3 : 2;
+  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, botY); ctx.stroke();
+
+  ctx.strokeStyle = '#C93C2B';
+  ctx.lineWidth = IS_PORTRAIT ? 4 : 2.6;
+  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, topY + railH * prog); ctx.stroke();
+
+  BEATS.forEach((b, i) => {
+    const ny = topY + (b.start / TOTAL_DUR) * railH;
+    const active = i === beatIdx;
+    const passed = i < beatIdx;
+    ctx.fillStyle = active ? '#E85D45' : (passed ? '#EAE2D3' : 'rgba(234,226,211,0.38)');
+    ctx.beginPath();
+    ctx.arc(railX, ny, active ? (IS_PORTRAIT ? 8 : 5.2) : (IS_PORTRAIT ? 4.5 : 3), 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  const curY = topY + railH * prog;
+  ctx.fillStyle = '#F3ECE0';
+  ctx.fillRect(railX - (IS_PORTRAIT ? 11 : 7), curY - 1.5, IS_PORTRAIT ? 22 : 14, 3);
+  ctx.restore();
+}
+
+function wrapLines(text, maxWidth) {
+  const words = (text || '').split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, 2);
+}
+
+function drawEditorialHUD(beat, lt, t) {
+  const enter = springSettle(lt / 0.55);
+  const exit = clamp01((beat.end - t) / 0.35);
+  const alpha = clamp01(Math.min(enter * 1.2, exit));
+  const leftPad = IS_PORTRAIT ? 96 : 74;
+
+  // Top-left archive metadata tag
+  ctx.save();
+  ctx.globalAlpha = 0.88;
+  const tagH = IS_PORTRAIT ? 42 : 26;
+  const tagW = IS_PORTRAIT ? 410 : 250;
+  const tagY = IS_PORTRAIT ? 72 : 42;
+  ctx.fillStyle = 'rgba(20,18,16,0.62)';
+  ctx.fillRect(leftPad, tagY, tagW, tagH);
+  ctx.fillStyle = '#E85D45';
+  ctx.fillRect(leftPad, tagY, 4, tagH);
+  ctx.fillStyle = '#EFE6D5';
+  ctx.font = `600 ${IS_PORTRAIT ? 18 : 11}px ui-monospace, Menlo, monospace`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`CH.${beat.num}  //  ${beat.date}  //  ${t.toFixed(1).padStart(4,'0')}s`, leftPad + 14, tagY + tagH / 2);
+  ctx.restore();
+
+  // Bottom chapter badge + caption ribbon
+  const capY = IS_PORTRAIT ? H - 270 : 626;
+  const badgeY = capY - (IS_PORTRAIT ? 78 : 50);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate((1 - clamp01(enter)) * -18, 0);
+  const bh = IS_PORTRAIT ? 56 : 36;
+  ctx.font = `700 ${IS_PORTRAIT ? 28 : 17}px Georgia, serif`;
+  const titleText = `${beat.num} · ${beat.label}`;
+  const bw = Math.min(W - leftPad * 2, ctx.measureText(titleText).width + (IS_PORTRAIT ? 48 : 34));
+  ctx.fillStyle = 'rgba(22,19,17,0.74)';
+  ctx.beginPath(); ctx.roundRect(leftPad, badgeY, bw, bh, 5); ctx.fill();
+  ctx.fillStyle = '#C93C2B';
+  ctx.fillRect(leftPad, badgeY, 5, bh);
+  ctx.fillStyle = '#F3ECE0';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(titleText, leftPad + 18, badgeY + bh / 2 + 1);
+  ctx.restore();
+
+  // Caption ribbon
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.96;
+  ctx.font = `600 ${IS_PORTRAIT ? 34 : 20}px "Noto Sans Devanagari", system-ui, sans-serif`;
+  const maxBarW = IS_PORTRAIT ? W - 120 : 860;
+  const lines = wrapLines(beat.hi_caption || beat.hi_narration, maxBarW - 56);
+  const lineH = IS_PORTRAIT ? 46 : 28;
+  const barH = Math.max(IS_PORTRAIT ? 84 : 44, lines.length * lineH + 22);
+  const barX = (W - maxBarW) / 2;
+  ctx.fillStyle = 'rgba(18,16,14,0.76)';
+  ctx.beginPath(); ctx.roundRect(barX, capY, maxBarW, barH, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(234,226,211,0.22)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#F6EFE2';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const startY = capY + barH / 2 - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * lineH));
+  ctx.restore();
+}
+
+function drawAtmosphere(mood, t) {
+  ctx.save();
+  const isFire = mood === 'fire' || mood === 'barrage';
+  const isAsh = mood === 'ash';
+  particles.forEach(p => {
+    if (isFire) {
+      const px = ((p.x * W + t * 55 + Math.sin(t * 2 + p.ph) * 28) % W);
+      const py = ((p.y * H - t * (65 + p.sp * 240)) % H + H) % H;
+      ctx.fillStyle = `rgba(235,98,48,${0.30 + 0.35 * Math.sin(t * 5 + p.ph)})`;
+      ctx.beginPath(); ctx.arc(px, py, p.r, 0, Math.PI * 2); ctx.fill();
+    } else if (isAsh) {
+      const px = ((p.x * W + Math.sin(t * 0.9 + p.ph) * 36) % W + W) % W;
+      const py = ((p.y * H + t * (28 + p.sp * 110)) % H);
+      ctx.fillStyle = 'rgba(240,235,224,0.46)';
+      ctx.beginPath(); ctx.arc(px, py, p.r * 0.95, 0, Math.PI * 2); ctx.fill();
+    } else {
+      const px = ((p.x * W + t * 14) % W);
+      const py = ((p.y * H + Math.sin(t * 0.7 + p.ph) * 18) % H);
+      ctx.fillStyle = 'rgba(245,236,216,0.16)';
+      ctx.beginPath(); ctx.arc(px, py, p.r * 0.7, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+  ctx.restore();
+}
+
+window.renderFrame = function(t) {
+  ctx.fillStyle = '#161412';
+  ctx.fillRect(0, 0, W, H);
+  if (!BEATS.length) return;
+
+  let idx = BEATS.length - 1;
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx];
+  const dur = Math.max(0.1, b.end - b.start);
+  const lt = t - b.start;
+  const p = easeInOutCubic(lt / dur);
+
+  let sx = 0, sy = 0;
+  if (b.mood === 'barrage') {
+    const dt = lt - dur * 0.32;
+    if (dt >= 0 && dt < 0.7) {
+      const f = Math.exp(-dt * 7.5);
+      sx = Math.sin(dt * 85) * 9 * f;
+      sy = Math.cos(dt * 72) * 6 * f;
+    }
+  }
+
+  const kb = b.kb || [1.0, 1.09, 0.5, 0.5, 0.48, 0.5];
+  drawImageKB(IMGS[idx], b.mood, t, lerp(kb[0], kb[1], p), lerp(kb[2], kb[4], p), lerp(kb[3], kb[5], p), 1.0, sx, sy);
+
+  const xfade = 0.55;
+  if (idx > 0 && lt < xfade) {
+    const wp = easeOutCubic(lt / xfade);
+    const prev = BEATS[idx - 1];
+    const pkb = prev.kb || [1.0, 1.09, 0.5, 0.5, 0.48, 0.5];
+    drawImageKB(IMGS[idx - 1], prev.mood, t, pkb[1], pkb[4], pkb[5], 1 - wp, -wp * 28, 0);
+    const seamX = wp * (W + 80) - 40;
+    const sg = ctx.createLinearGradient(seamX - 45, 0, seamX + 45, 0);
+    sg.addColorStop(0, 'rgba(20,16,14,0)');
+    sg.addColorStop(0.5, `rgba(20,16,14,${0.55 * (1 - wp)})`);
+    sg.addColorStop(1, 'rgba(20,16,14,0)');
+    ctx.fillStyle = sg;
+    ctx.fillRect(seamX - 45, 0, 90, H);
+  }
+
+  drawAtmosphere(b.mood, t);
+  drawOpuscarFrame();
+  drawTimelineRail(t, idx);
+  drawEditorialHUD(b, lt, t);
+
+  if (t < 0.65) {
+    ctx.fillStyle = `rgba(18,16,14,${1 - t / 0.65})`;
+    ctx.fillRect(0, 0, W, H);
+  } else if (t > TOTAL_DUR - 1.1) {
+    ctx.fillStyle = `rgba(18,16,14,${clamp01((t - (TOTAL_DUR - 1.1)) / 1.1)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+};
+</script>
+</body>
+</html>

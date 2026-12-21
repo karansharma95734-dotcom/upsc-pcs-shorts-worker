@@ -1,78 +1,80 @@
-name: Daily Opuscar YouTube Explainer
+name: opuscar_daily
 
 on:
   workflow_dispatch:
     inputs:
       topic:
-        description: "Optional topic override"
-        required: false
-      force_style:
-        description: "Optional style id (e.g. dark-keynote, midcentury-toon, blueprint)"
-        required: false
+        description: "UPSC / Punjab PCS topic for the video"
+        required: true
+        type: string
       output_format:
-        description: "Video format: 9x16 (Short) | 16x9 (Long) | both"
+        description: "Render format: 9x16 | 16x9 | both"
+        required: false
         default: "9x16"
+        type: choice
+        options:
+          - "9x16"
+          - "16x9"
+          - "both"
       publish:
-        description: "Upload live to YouTube & Instagram (true/false)"
-        default: "false"
+        description: "Publish to YouTube / Instagram / Telegram"
+        required: false
+        default: "true"
+        type: string
+
+concurrency:
+  group: opuscar-daily-${{ github.event.inputs.output_format || '9x16' }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
-concurrency:
-  group: opuscar-daily
-  cancel-in-progress: false
-
 jobs:
-  render-and-upload:
+  build_and_publish:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install Chromium, FFmpeg, and Punjabi/Hindi Noto fonts
+      - name: Install dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends chromium ffmpeg fonts-noto-core || \
-          sudo apt-get install -y --no-install-recommends chromium-browser ffmpeg fonts-noto-core
-          pip install --quiet websockets google-api-python-client google-auth edge-tts requests
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+          pip install --no-cache-dir edge-tts playwright requests
+          playwright install chromium
+          playwright install-deps chromium
 
-      - name: Plan trilingual explainer and rotate style
+      - name: Plan 7-beat narrative storyboard
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FORCE_STYLE: ${{ github.event.inputs.force_style }}
           TOPIC: ${{ github.event.inputs.topic }}
-        run: python3 plan_explainer.py "$TOPIC"
+        run: python3 plan_fusion.py
 
-      - name: Render video (with Hindi narration + BGM)
+      - name: Render 5-Skill Fusion video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
+        run: python3 render_fusion.py
+
+      - name: Upload 9x16 Reel to rolling GitHub Release CDN
+        if: (github.event.inputs.output_format == '9x16' || github.event.inputs.output_format == 'both') && github.event.inputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view ig-reel-latest >/dev/null 2>&1 || gh release create ig-reel-latest --title "Latest IG Reel" --notes "Rolling CDN asset for Instagram Reels upload"
+          gh release upload ig-reel-latest out/explainer_9x16.mp4 --clobber
+          echo "REEL_VIDEO_URL=https://github.com/${{ github.repository }}/releases/download/ig-reel-latest/explainer_9x16.mp4" >> "$GITHUB_ENV"
+
+      - name: Publish to YouTube / Instagram / Telegram
+        if: github.event.inputs.publish == 'true'
         env:
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
-        run: python3 render_dual.py
-
-      - name: Save MP4 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: youtube-explainers
-          path: out/*.mp4
-
-      - name: Host 9:16 MP4 on GitHub Release CDN (for Instagram Reels)
-        if: ${{ github.event.inputs.publish == 'true' && (github.event.inputs.output_format == '9x16' || github.event.inputs.output_format == 'both' || github.event.inputs.output_format == '') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -f out/explainer_9x16.mp4 ]; then
-            gh release view ig-reel-latest >/dev/null 2>&1 || \
-              gh release create ig-reel-latest --title "Latest IG Reel" --notes "Rolling direct-MP4 asset for Instagram Reels upload"
-            gh release upload ig-reel-latest out/explainer_9x16.mp4 --clobber
-            echo "REEL_VIDEO_URL=https://github.com/${{ github.repository }}/releases/download/ig-reel-latest/explainer_9x16.mp4" >> "$GITHUB_ENV"
-          fi
-
-      - name: Upload to YouTube & Instagram
-        env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
@@ -80,20 +82,4 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          YT_PRIVACY: "public"
-          OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
-        run: |
-          if [ "${{ github.event.inputs.publish }}" = "true" ]; then
-            python3 upload_youtube.py --publish
-          else
-            python3 upload_youtube.py
-          fi
-
-      - name: Save style rotation history (prevents repeats)
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add style_history.json
-          git diff --cached --quiet || git commit -m "chore: update style rotation history"
-          git pull --rebase || true
-          git push || true
+        run: python3 upload_youtube.py

@@ -1,4 +1,4 @@
-"""Uploads rendered YouTube video(s) + Instagram Reels (with video_url fallback) + Telegram alert."""
+"""Uploads rendered YouTube video(s) + Instagram Reels (with multi-host video_url fallback) + Telegram alert."""
 import json
 import os
 import sys
@@ -49,19 +49,65 @@ def upload_youtube(video_path: str, title: str, description: str, is_short: bool
 
 
 def _upload_temp_public_url(video_path: str) -> str:
-    """Uploads a 1-hour temporary public MP4 URL for Instagram's video_url fallback."""
-    with open(video_path, "rb") as vf:
-        r = requests.post(
-            "https://litterbox.catbox.moe/resources/internals/api.php",
-            data={"reqtype": "fileupload", "time": "1h"},
-            files={"fileToUpload": ("reel.mp4", vf, "video/mp4")},
-            timeout=120,
-        )
-    url = r.text.strip()
-    if r.status_code == 200 and url.startswith("https://"):
-        print("Temp Reel URL ready:", url)
-        return url
-    print("Temp host upload failed:", r.status_code, url[:200])
+    """Uploads a temporary public MP4 URL for Instagram's video_url fallback."""
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+
+    # 1. tmpfiles.org -> convert to /dl/ direct download URL
+    try:
+        with open(video_path, "rb") as vf:
+            r = requests.post(
+                "https://tmpfiles.org/api/v1/upload",
+                files={"file": ("reel.mp4", vf, "video/mp4")},
+                headers=headers,
+                timeout=120,
+            )
+        if r.status_code == 200:
+            raw_url = r.json().get("data", {}).get("url", "").strip()
+            if raw_url.startswith("https://tmpfiles.org/"):
+                dl_url = raw_url.replace("https://tmpfiles.org/", "https://tmpfiles.org/dl/", 1)
+                print("Temp Reel URL ready (tmpfiles):", dl_url)
+                return dl_url
+        print("tmpfiles upload failed:", r.status_code, r.text[:160])
+    except Exception as e:
+        print("tmpfiles exception:", e)
+
+    # 2. uguu.se (direct MP4 link, auto-expires)
+    try:
+        with open(video_path, "rb") as vf:
+            r = requests.post(
+                "https://uguu.se/upload",
+                files={"files[]": ("reel.mp4", vf, "video/mp4")},
+                headers=headers,
+                timeout=120,
+            )
+        if r.status_code == 200:
+            files = r.json().get("files") or []
+            if files and files[0].get("url", "").startswith("https://"):
+                dl_url = files[0]["url"].strip()
+                print("Temp Reel URL ready (uguu):", dl_url)
+                return dl_url
+        print("uguu upload failed:", r.status_code, r.text[:160])
+    except Exception as e:
+        print("uguu exception:", e)
+
+    # 3. litterbox.catbox.moe with browser User-Agent
+    try:
+        with open(video_path, "rb") as vf:
+            r = requests.post(
+                "https://litterbox.catbox.moe/resources/internals/api.php",
+                data={"reqtype": "fileupload", "time": "1h"},
+                files={"fileToUpload": ("reel.mp4", vf, "video/mp4")},
+                headers=headers,
+                timeout=120,
+            )
+        url = r.text.strip()
+        if r.status_code == 200 and url.startswith("https://"):
+            print("Temp Reel URL ready (litterbox):", url)
+            return url
+        print("litterbox upload failed:", r.status_code, url[:160])
+    except Exception as e:
+        print("litterbox exception:", e)
+
     return ""
 
 

@@ -1,8 +1,6 @@
 name: Daily Opuscar YouTube Explainer
 
 on:
-  schedule:
-    - cron: "0 1 * * *"   # 06:30 AM IST daily
   workflow_dispatch:
     inputs:
       topic:
@@ -18,9 +16,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: opuscar-daily
+  cancel-in-progress: false
+
 jobs:
   render-and-upload:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +42,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FORCE_STYLE: ${{ github.event.inputs.force_style }}
-        run: python3 plan_explainer.py "${{ github.event.inputs.topic }}"
+          TOPIC: ${{ github.event.inputs.topic }}
+        run: python3 plan_explainer.py "$TOPIC"
 
       - name: Render 9:16 Short and 16:9 YouTube video
         run: python3 render_dual.py
@@ -69,4 +73,5 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add style_history.json
           git diff --cached --quiet || git commit -m "chore: update style rotation history"
+          git pull --rebase || true
           git push || true

@@ -6,7 +6,7 @@ import urllib.request
 from style_rotator import pick_next_style
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+MODELS = [os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"), "gemini-3.8-flash"]
 
 DEFAULT_TOPICS = [
     "Types of Majorities in Parliament (Simple, Absolute, Effective, Special Art. 249/368/61)",
@@ -22,15 +22,25 @@ DEFAULT_TOPICS = [
 def call_gemini(prompt: str) -> dict:
     if not GEMINI_API_KEY:
         raise RuntimeError("Missing GEMINI_API_KEY secret.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={GEMINI_API_KEY}"
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.5},
     }
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+    last_err = None
+    for model in dict.fromkeys(MODELS):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            print(f"Planned successfully with {model}")
+            return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+        except Exception as e:
+            print(f"Model {model} failed: {e}")
+            last_err = e
+    raise last_err
 
 
 def build_plan(topic: str, style: dict) -> dict:

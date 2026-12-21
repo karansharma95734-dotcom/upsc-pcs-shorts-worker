@@ -1,7 +1,9 @@
-"""Uploads rendered 9:16 YouTube Short and 16:9 YouTube video via YouTube Data API v3."""
+"""Uploads rendered YouTube video(s) via YouTube Data API v3."""
 import json
 import os
 import sys
+
+OUTPUT_FORMAT = os.environ.get("OUTPUT_FORMAT", "9x16").strip().lower()  # 9x16 | 16x9 | both
 
 
 def load_plan():
@@ -38,11 +40,21 @@ def upload_youtube(video_path: str, title: str, description: str, is_short: bool
 
 if __name__ == "__main__":
     plan = load_plan()
+    targets = []
+    if OUTPUT_FORMAT in ("9x16", "both") and os.path.exists("out/explainer_9x16.mp4"):
+        targets.append(("out/explainer_9x16.mp4", True))
+    if OUTPUT_FORMAT in ("16x9", "both") and os.path.exists("out/explainer_16x9.mp4"):
+        targets.append(("out/explainer_16x9.mp4", False))
+
     if "--publish" not in sys.argv:
-        print("[DRY RUN] Verified videos ready for YouTube:")
-        print("  Short (9:16): out/explainer_9x16.mp4")
-        print("  Full (16:9):  out/explainer_16x9.mp4")
-        print("  Title:       ", plan["yt_title"])
+        print(f"[DRY RUN] Verified videos ready for YouTube (format={OUTPUT_FORMAT}):")
+        for path, is_short in targets:
+            print(f"  {'Short (9:16)' if is_short else 'Full (16:9)'}: {path}")
+        print("  Title:      ", plan["yt_title"])
         sys.exit(0)
-    upload_youtube("out/explainer_9x16.mp4", plan["yt_title"], plan["yt_description"], is_short=True)
-    upload_youtube("out/explainer_16x9.mp4", plan["yt_title"], plan["yt_description"], is_short=False)
+
+    if not targets:
+        raise RuntimeError(f"No rendered MP4 found for OUTPUT_FORMAT={OUTPUT_FORMAT}")
+
+    for path, is_short in targets:
+        upload_youtube(path, plan["yt_title"], plan["yt_description"], is_short=is_short)

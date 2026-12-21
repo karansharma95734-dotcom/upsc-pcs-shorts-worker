@@ -1,4 +1,4 @@
-"""Uploads rendered YouTube video(s) + Instagram Reels (with multi-host video_url fallback) + Telegram alert."""
+"""Uploads rendered YouTube video(s) + Instagram Reels (verified direct-MP4 fallback) + Telegram alert."""
 import json
 import os
 import sys
@@ -49,29 +49,27 @@ def upload_youtube(video_path: str, title: str, description: str, is_short: bool
 
 
 def _upload_temp_public_url(video_path: str) -> str:
-    """Uploads a temporary public MP4 URL for Instagram's video_url fallback."""
+    """Uploads a temporary direct-MP4 public URL for Instagram's video_url fallback."""
     headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
 
-    # 1. tmpfiles.org -> convert to /dl/ direct download URL
-    try:
-        with open(video_path, "rb") as vf:
-            r = requests.post(
-                "https://tmpfiles.org/api/v1/upload",
-                files={"file": ("reel.mp4", vf, "video/mp4")},
-                headers=headers,
-                timeout=120,
+    def _is_direct_mp4(url: str) -> bool:
+        try:
+            hr = requests.get(
+                url,
+                headers={**headers, "Range": "bytes=0-1023"},
+                timeout=15,
+                allow_redirects=True,
             )
-        if r.status_code == 200:
-            raw_url = r.json().get("data", {}).get("url", "").strip()
-            if raw_url.startswith("https://tmpfiles.org/"):
-                dl_url = raw_url.replace("https://tmpfiles.org/", "https://tmpfiles.org/dl/", 1)
-                print("Temp Reel URL ready (tmpfiles):", dl_url)
-                return dl_url
-        print("tmpfiles upload failed:", r.status_code, r.text[:160])
-    except Exception as e:
-        print("tmpfiles exception:", e)
+            ct = hr.headers.get("Content-Type", "").lower()
+            ok = hr.status_code in (200, 206) and "text/html" not in ct and len(hr.content) > 200
+            if not ok:
+                print(f"Skipping non-direct URL ({hr.status_code}, {ct}): {url}")
+            return ok
+        except Exception as ve:
+            print("URL verify failed:", ve)
+            return False
 
-    # 2. uguu.se (direct MP4 link, auto-expires)
+    # 1. uguu.se FIRST (direct MP4 bytes, fast, zero HTML wrapper)
     try:
         with open(video_path, "rb") as vf:
             r = requests.post(
@@ -84,11 +82,32 @@ def _upload_temp_public_url(video_path: str) -> str:
             files = r.json().get("files") or []
             if files and files[0].get("url", "").startswith("https://"):
                 dl_url = files[0]["url"].strip()
-                print("Temp Reel URL ready (uguu):", dl_url)
-                return dl_url
+                if _is_direct_mp4(dl_url):
+                    print("Temp Reel URL ready (uguu):", dl_url)
+                    return dl_url
         print("uguu upload failed:", r.status_code, r.text[:160])
     except Exception as e:
         print("uguu exception:", e)
+
+    # 2. tmpfiles.org -> /dl/ direct URL (verified non-HTML)
+    try:
+        with open(video_path, "rb") as vf:
+            r = requests.post(
+                "https://tmpfiles.org/api/v1/upload",
+                files={"file": ("reel.mp4", vf, "video/mp4")},
+                headers=headers,
+                timeout=120,
+            )
+        if r.status_code == 200:
+            raw_url = r.json().get("data", {}).get("url", "").strip()
+            if raw_url.startswith("https://tmpfiles.org/"):
+                dl_url = raw_url.replace("https://tmpfiles.org/", "https://tmpfiles.org/dl/", 1)
+                if _is_direct_mp4(dl_url):
+                    print("Temp Reel URL ready (tmpfiles):", dl_url)
+                    return dl_url
+        print("tmpfiles upload failed:", r.status_code, r.text[:160])
+    except Exception as e:
+        print("tmpfiles exception:", e)
 
     # 3. litterbox.catbox.moe with browser User-Agent
     try:
@@ -101,7 +120,7 @@ def _upload_temp_public_url(video_path: str) -> str:
                 timeout=120,
             )
         url = r.text.strip()
-        if r.status_code == 200 and url.startswith("https://"):
+        if r.status_code == 200 and url.startswith("https://") and _is_direct_mp4(url):
             print("Temp Reel URL ready (litterbox):", url)
             return url
         print("litterbox upload failed:", r.status_code, url[:160])
@@ -163,7 +182,7 @@ def upload_instagram_reel(video_path: str, caption: str):
         print("IG Resumable exception; switching to video_url fallback:", re_err)
         cid = None
 
-    # 2. Fallback: public video_url upload
+    # 2. Fallback: public direct-MP4 video_url upload
     if not cid:
         video_url = os.environ.get("REEL_VIDEO_URL", "").strip() or _upload_temp_public_url(video_path)
         if not video_url:

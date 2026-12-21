@@ -1,4 +1,4 @@
-"""Plans a 5-card bilingual Prelims visual explainer via Gemini API."""
+"""Plans a 5-card trilingual (EN / HI / PA) Prelims visual explainer via Gemini API."""
 import json
 import os
 import sys
@@ -56,10 +56,11 @@ Return strictly valid JSON:
       "kicker": "CARD 01 · SHORT TAG",
       "headline": "2-5 word title",
       "metric": "Key number or Article (e.g. 151, ART 368, 2/3)",
-      "en": "One crisp accurate English takeaway (max 110 chars)",
-     "pa": "Pure Punjabi Gurmukhi script only (zero English words mixed in)",
+      "en": "One crisp accurate English takeaway (max 95 chars)",
+      "hi": "Pure Hindi Devanagari translation (max 95 chars, concise)",
+      "pa": "Pure Punjabi Gurmukhi script only (zero English words mixed in, max 95 chars)",
       "duration": 9.0,
-      "narration": "Natural spoken voiceover sentence (15-24 words)."
+      "narration": "Natural warm spoken HINDI (Devanagari script only, 16-24 words) explaining this card clearly like an experienced UPSC teacher."
     }}
   ]
 }}

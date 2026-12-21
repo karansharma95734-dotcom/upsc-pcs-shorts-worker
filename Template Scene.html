@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const PLAN = window.__PLAN__;
+const VW = window.__W__ || 1080;
+const VH = window.__H__ || 1920;
+const IS_PORTRAIT = VH > VW;
+
+const canvas = document.getElementById('c');
+canvas.width = VW;
+canvas.height = VH;
+const ctx = canvas.getContext('2d');
+const S = PLAN.style;
+
+const CARDS = PLAN.cards.map((c, i, arr) => {
+  const start = arr.slice(0, i).reduce((a, b) => a + (b.duration || 8), 0);
+  const dur = c.duration || 8;
+  return { ...c, start, end: start + dur, dur };
+});
+const TOTAL_DUR = CARDS.reduce((a, b) => a + b.dur, 0);
+
+function easeOut(x) {
+  x = Math.max(0, Math.min(1, x));
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function wrapText(text, maxW, font) {
+  ctx.font = font;
+  const words = (text || '').split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      lines.push(line);
+      line = w;
+    } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawBackground(t) {
+  ctx.fillStyle = S.bg;
+  ctx.fillRect(0, 0, VW, VH);
+
+  const floorY = IS_PORTRAIT ? VH * 0.68 : VH * 0.64;
+  ctx.fillStyle = S.floor;
+  ctx.fillRect(0, floorY, VW, VH - floorY);
+
+  ctx.save();
+  if (S.grid === 'hairline' || S.grid === 'blueprint' || S.grid === 'swiss') {
+    const step = S.grid === 'swiss' ? 64 : 48;
+    ctx.strokeStyle = S.grid === 'blueprint' ? 'rgba(255,255,255,0.09)' : 'rgba(128,128,128,0.12)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= VW; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, VH); ctx.stroke();
+    }
+    for (let y = 0; y <= VH; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(VW, y); ctx.stroke();
+    }
+  } else if (S.grid === 'dots') {
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    for (let x = 24; x < VW; x += 36) {
+      for (let y = 24; y < VH; y += 36) {
+        ctx.beginPath(); ctx.arc(x, y, 2.2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  const cx = IS_PORTRAIT ? VW / 2 : VW * 0.28;
+  const cy = IS_PORTRAIT ? VH * 0.35 : VH * 0.44;
+  if (S.motif === 'sunburst' || S.motif === 'rays') {
+    ctx.translate(cx, cy);
+    ctx.rotate(t * 0.08);
+    ctx.fillStyle = S.accent + '18';
+    for (let i = 0; i < 24; i += 2) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, Math.max(VW, VH), (i / 24) * Math.PI * 2, ((i + 0.7) / 24) * Math.PI * 2);
+      ctx.closePath(); ctx.fill();
+    }
+  } else {
+    const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, Math.min(VW, VH) * 0.55);
+    g.addColorStop(0, S.accent + '28');
+    g.addColorStop(1, S.accent + '00');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, VW, VH);
+  }
+  ctx.restore();
+}
+
+window.renderFrame = function(t) {
+  t = Math.max(0, Math.min(TOTAL_DUR - 0.001, t));
+  const idx = Math.max(0, CARDS.findIndex(c => t >= c.start && t < c.end));
+  const card = CARDS[idx];
+  const lt = t - card.start;
+  const p = easeOut(Math.min(1, lt / 0.55));
+
+  drawBackground(t);
+
+  const padX = IS_PORTRAIT ? 84 : 64;
+  const topY = IS_PORTRAIT ? 185 : 54;
+
+  const barW = (VW - padX * 2 - (CARDS.length - 1) * 12) / CARDS.length;
+  CARDS.forEach((c, i) => {
+    const bx = padX + i * (barW + 12);
+    ctx.fillStyle = i < idx ? S.accent : (i === idx ? S.accent + '55' : S.muted + '40');
+    ctx.beginPath(); ctx.roundRect(bx, topY, barW, 8, 4); ctx.fill();
+    if (i === idx) {
+      ctx.fillStyle = S.accent;
+      ctx.beginPath(); ctx.roundRect(bx, topY, barW * Math.min(1, lt / c.dur), 8, 4); ctx.fill();
+    }
+  });
+
+  const mcx = IS_PORTRAIT ? VW / 2 : VW * 0.28;
+  const mcy = IS_PORTRAIT ? VH * 0.35 : VH * 0.44;
+  const mr = (IS_PORTRAIT ? 210 : 155) * (0.85 + 0.15 * p);
+
+  ctx.save();
+  ctx.fillStyle = S.surface;
+  ctx.strokeStyle = S.accent;
+  ctx.lineWidth = IS_PORTRAIT ? 10 : 7;
+  ctx.beginPath(); ctx.arc(mcx, mcy, mr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle = S.accent;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `800 ${IS_PORTRAIT ? 104 : 76}px "Liberation Sans", sans-serif`;
+  ctx.fillText(card.metric || '', mcx, mcy);
+  ctx.restore();
+
+  const cardX = IS_PORTRAIT ? padX : VW * 0.50;
+  const cardY = IS_PORTRAIT ? VH * 0.55 + (1 - p) * 32 : VH * 0.20 + (1 - p) * 24;
+  const cardW = IS_PORTRAIT ? VW - padX * 2 : VW * 0.45;
+  const cardH = IS_PORTRAIT ? 520 : 380;
+
+  ctx.save();
+  ctx.globalAlpha = p;
+  ctx.fillStyle = S.surface;
+  ctx.strokeStyle = S.ink + '33';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(cardX, cardY, cardW, cardH, 28); ctx.fill(); ctx.stroke();
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `700 ${IS_PORTRAIT ? 22 : 15}px "Liberation Mono", monospace`;
+  ctx.fillStyle = S.accent;
+  ctx.fillText(card.kicker || '', cardX + 42, cardY + 38);
+
+  ctx.font = `800 ${IS_PORTRAIT ? 50 : 36}px "Liberation Sans", sans-serif`;
+  ctx.fillStyle = S.ink;
+  wrapText(card.headline || '', cardW - 84, ctx.font).slice(0, 2)
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, cardY + (IS_PORTRAIT ? 82 : 68) + i * (IS_PORTRAIT ? 56 : 42)));
+
+  const enY = cardY + (IS_PORTRAIT ? 204 : 164);
+  const enFont = `500 ${IS_PORTRAIT ? 34 : 23}px "Liberation Sans", sans-serif`;
+  ctx.font = enFont; ctx.fillStyle = S.ink;
+  wrapText(card.en || '', cardW - 84, enFont).slice(0, 3)
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, enY + i * (IS_PORTRAIT ? 44 : 30)));
+
+  const divY = cardY + (IS_PORTRAIT ? 356 : 262);
+  ctx.strokeStyle = S.muted + '55'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(cardX + 42, divY); ctx.lineTo(cardX + cardW - 42, divY); ctx.stroke();
+
+  const paFont = `700 ${IS_PORTRAIT ? 36 : 25}px "Noto Sans Gurmukhi", "Liberation Sans", sans-serif`;
+  ctx.font = paFont; ctx.fillStyle = S.secondary;
+  wrapText(card.pa || '', cardW - 84, paFont).slice(0, 2)
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, divY + 26 + i * (IS_PORTRAIT ? 50 : 34)));
+
+  ctx.restore();
+};
+
+window.TOTAL_DURATION = TOTAL_DUR;
+window.renderFrame(1.5);
+</script>
+</body>
+</html>

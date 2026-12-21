@@ -288,62 +288,72 @@ window.renderFrame = function(t) {
   // Draw animated centerpiece
   drawHeroVisual(card, idx, lt, t);
 
-  // Bilingual Card with offset drop shadow (zero overlap!)
+    // Trilingual Card (EN / HI / PA) with offset drop shadow
   const cardX = IS_PORTRAIT ? padX : VW * 0.49;
-  const cardY = IS_PORTRAIT ? VH * 0.53 + (1 - p) * 34 : VH * 0.19 + (1 - p) * 26;
+  const cardY = IS_PORTRAIT ? VH * 0.51 + (1 - p) * 34 : VH * 0.14 + (1 - p) * 26;
   const cardW = IS_PORTRAIT ? VW - padX * 2 : VW * 0.455;
-  const cardH = IS_PORTRAIT ? 560 : 410;
+  const cardH = IS_PORTRAIT ? 600 : 490;
 
   ctx.save();
   ctx.globalAlpha = p;
 
-  // Offset graphic backing shadow
   ctx.fillStyle = S.accent + '2E';
   ctx.beginPath(); ctx.roundRect(cardX + 10, cardY + 10, cardW, cardH, 28); ctx.fill();
 
-  // Main surface slab
   ctx.fillStyle = S.surface;
   ctx.strokeStyle = S.ink;
   ctx.lineWidth = IS_PORTRAIT ? 4 : 3;
   ctx.beginPath(); ctx.roundRect(cardX, cardY, cardW, cardH, 28); ctx.fill(); ctx.stroke();
 
-  // Accent top stripe
   ctx.fillStyle = S.accent;
   ctx.beginPath(); ctx.roundRect(cardX + 36, cardY, IS_PORTRAIT ? 160 : 120, 8, 4); ctx.fill();
 
-  // Kicker pill
   ctx.font = `700 ${IS_PORTRAIT ? 21 : 14}px "Liberation Mono", monospace`;
   ctx.fillStyle = S.accent;
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(card.kicker || '', cardX + 42, cardY + 38);
+  ctx.fillText(card.kicker || '', cardX + 42, cardY + (IS_PORTRAIT ? 32 : 24));
 
-  // Headline
-  const hlFont = `800 ${IS_PORTRAIT ? 48 : 34}px "Liberation Sans", sans-serif`;
+  const hlFont = `800 ${IS_PORTRAIT ? 44 : 32}px "Liberation Sans", sans-serif`;
   ctx.font = hlFont; ctx.fillStyle = S.ink;
   wrapText(card.headline || '', cardW - 84, hlFont).slice(0, 2)
-    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, cardY + (IS_PORTRAIT ? 80 : 66) + i * (IS_PORTRAIT ? 54 : 40)));
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, cardY + (IS_PORTRAIT ? 68 : 52) + i * (IS_PORTRAIT ? 50 : 36)));
 
-  // English body (staggered reveal)
   ctx.globalAlpha = p2;
-  const enY = cardY + (IS_PORTRAIT ? 204 : 162);
-  const enFont = `500 ${IS_PORTRAIT ? 33 : 22}px "Liberation Sans", sans-serif`;
-  ctx.font = enFont; ctx.fillStyle = S.ink;
-  wrapText(card.en || '', cardW - 84, enFont).slice(0, 3)
-    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, enY + i * (IS_PORTRAIT ? 44 : 30)));
 
-  // Dashed divider
-  const divY = cardY + (IS_PORTRAIT ? 372 : 272);
+  // English
+  const enY = cardY + (IS_PORTRAIT ? 182 : 136);
+  const enFont = `500 ${IS_PORTRAIT ? 29 : 20}px "Liberation Sans", sans-serif`;
+  ctx.font = enFont; ctx.fillStyle = S.ink;
+  wrapText(card.en || '', cardW - 84, enFont).slice(0, 2)
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, enY + i * (IS_PORTRAIT ? 38 : 27)));
+
+  // Divider 1
+  const div1Y = cardY + (IS_PORTRAIT ? 286 : 212);
   ctx.save();
-  ctx.strokeStyle = S.muted + '66'; ctx.lineWidth = 2;
+  ctx.strokeStyle = S.muted + '55'; ctx.lineWidth = 2;
   ctx.setLineDash([8, 6]);
-  ctx.beginPath(); ctx.moveTo(cardX + 42, divY); ctx.lineTo(cardX + cardW - 42, divY); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cardX + 42, div1Y); ctx.lineTo(cardX + cardW - 42, div1Y); ctx.stroke();
   ctx.restore();
 
-  // Punjabi Gurmukhi takeaway
-  const paFont = `700 ${IS_PORTRAIT ? 35 : 24}px "Noto Sans Gurmukhi", "Liberation Sans", sans-serif`;
+  // Hindi (Devanagari)
+  const hiFont = `700 ${IS_PORTRAIT ? 31 : 21}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+  ctx.font = hiFont; ctx.fillStyle = S.ink;
+  wrapText(card.hi || '', cardW - 84, hiFont).slice(0, 2)
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, div1Y + 20 + i * (IS_PORTRAIT ? 44 : 31)));
+
+  // Divider 2
+  const div2Y = cardY + (IS_PORTRAIT ? 416 : 312);
+  ctx.save();
+  ctx.strokeStyle = S.muted + '55'; ctx.lineWidth = 2;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath(); ctx.moveTo(cardX + 42, div2Y); ctx.lineTo(cardX + cardW - 42, div2Y); ctx.stroke();
+  ctx.restore();
+
+  // Punjabi (Gurmukhi)
+  const paFont = `700 ${IS_PORTRAIT ? 31 : 21}px "Noto Sans Gurmukhi", "Liberation Sans", sans-serif`;
   ctx.font = paFont; ctx.fillStyle = S.secondary;
   wrapText(card.pa || '', cardW - 84, paFont).slice(0, 2)
-    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, divY + 26 + i * (IS_PORTRAIT ? 50 : 34)));
+    .forEach((ln, i) => ctx.fillText(ln, cardX + 42, div2Y + 20 + i * (IS_PORTRAIT ? 44 : 31)));
 
   ctx.restore();
 };

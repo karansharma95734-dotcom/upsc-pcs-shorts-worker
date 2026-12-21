@@ -57,7 +57,7 @@ Return strictly valid JSON:
       "headline": "2-5 word title",
       "metric": "Key number or Article (e.g. 151, ART 368, 2/3)",
       "en": "One crisp accurate English takeaway (max 110 chars)",
-      "pa": "Accurate Punjabi Gurmukhi translation",
+     "pa": "Pure Punjabi Gurmukhi script only (zero English words mixed in)",
       "duration": 9.0,
       "narration": "Natural spoken voiceover sentence (15-24 words)."
     }}

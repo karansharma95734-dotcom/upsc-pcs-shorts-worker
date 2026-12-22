@@ -1,31 +1,22 @@
-name: opuscar_daily
+name: UPSC/PCS Free Animated Motion Graphics Worker
 
 on:
   workflow_dispatch:
     inputs:
       topic:
-        description: "Topic (leave as AUTO to rotate across 72 UPSC/PCS/History topics)"
+        description: "UPSC / Punjab PCS topic (leave blank or AUTO to rotate 72 topics)"
         required: false
         default: "AUTO"
-        type: string
       output_format:
         description: "Render format: 9x16 | 16x9 | both"
         required: false
         default: "9x16"
         type: choice
-        options:
-          - "9x16"
-          - "16x9"
-          - "both"
+        options: ["9x16", "16x9", "both"]
       publish:
         description: "Publish to YouTube / Instagram / Telegram"
         required: false
         default: "true"
-        type: string
-
-concurrency:
-  group: opuscar-daily-${{ github.event.inputs.output_format || '9x16' }}
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -33,8 +24,7 @@ permissions:
 jobs:
   build_and_publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,37 +34,42 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Install system deps (ffmpeg + Devanagari fonts)
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
-          pip install --no-cache-dir edge-tts playwright requests google-api-python-client google-auth
-          playwright install chromium
-          playwright install-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-liberation
 
-      - name: Plan rotating style + format + topic storyboard
+      - name: Install Python deps + Playwright Chromium
+        run: |
+          pip install -q edge-tts playwright requests google-api-python-client google-auth
+          python3 -m playwright install chromium --with-deps
+
+      - name: Plan rotating script & storyboard
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TOPIC: ${{ github.event.inputs.topic || 'AUTO' }}
+          OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: python3 plan_fusion.py
 
-      - name: Render 108-Style Fusion video
+      - name: Render ₹0 animated motion-graphics video
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
-        run: python3 render_fusion.py
+        run: python3 render_motion.py
 
       - name: Upload 9x16 Reel to rolling GitHub Release CDN
-        if: (github.event.inputs.output_format == '9x16' || github.event.inputs.output_format == 'both') && github.event.inputs.publish == 'true'
+        if: ${{ (github.event.inputs.output_format || '9x16') != '16x9' }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view ig-reel-latest >/dev/null 2>&1 || gh release create ig-reel-latest --title "Latest IG Reel" --notes "Rolling CDN asset for Instagram Reels upload"
+          set -e
+          if [ ! -f out/explainer_9x16.mp4 ]; then exit 0; fi
+          gh release view ig-reel-latest >/dev/null 2>&1 || \
+            gh release create ig-reel-latest --title "Latest IG Reel" --notes "Rolling CDN asset"
           gh release upload ig-reel-latest out/explainer_9x16.mp4 --clobber
           echo "REEL_VIDEO_URL=https://github.com/${{ github.repository }}/releases/download/ig-reel-latest/explainer_9x16.mp4" >> "$GITHUB_ENV"
 
       - name: Publish to YouTube / Instagram / Telegram
-        if: github.event.inputs.publish == 'true'
         env:
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -84,4 +79,9 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python3 upload_youtube.py --publish
+        run: |
+          if [ "${{ github.event.inputs.publish || 'true' }}" = "true" ]; then
+            python3 upload_youtube.py --publish
+          else
+            python3 upload_youtube.py
+          fi

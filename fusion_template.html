@@ -283,145 +283,590 @@ function wrapLines(text, maxWidth) {
   return lines.slice(0, 3);
 }
 
-function drawHUD(beat, beatIdx, lt, t) {
+function pickLayoutId() {
+  const LAYOUTS = [
+    'cinema_letterbox',
+    'magazine_poster',
+    'split_card_editorial',
+    'polaroid_archive',
+    'bold_kinetic_hud',
+    'minimal_documentary',
+    'newspaper_broadsheet',
+    'side_rail_swiss',
+    'neon_cyber_card',
+    'circular_spotlight',
+    'comic_panel_strip',
+    'quote_monolith',
+    'blueprint_schematic',
+    'diptych_glass',
+    'vintage_film_frame',
+    'inverted_duotone_deck'
+  ];
+  if (ST.layout && LAYOUTS.includes(ST.layout)) return ST.layout;
+  const seedKey = `${ST.style_id || ''}|${ST.family || ''}|${CFG.runNumber || ''}|${BEATS[0]?.label || ''}`;
+  let h = 2166136261;
+  for (let i = 0; i < seedKey.length; i++) {
+    h ^= seedKey.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return LAYOUTS[h % LAYOUTS.length];
+}
+
+function drawCaptionText(text, cx, cy, maxW, font, lineH, color, strokeColor, shadowBlur, align) {
   ctx.save();
-  ctx.globalAlpha = 0.28;
+  ctx.font = font;
+  ctx.textAlign = align || 'center';
+  ctx.textBaseline = 'middle';
+  const lines = wrapLines(text, maxW);
+  const startY = cy - ((lines.length - 1) * lineH) / 2;
+  if (shadowBlur) {
+    ctx.shadowColor = 'rgba(0,0,0,0.90)';
+    ctx.shadowBlur = shadowBlur;
+    ctx.shadowOffsetY = 3;
+  }
+  lines.forEach((ln, i) => {
+    const y = startY + i * lineH;
+    if (strokeColor) {
+      ctx.lineWidth = P ? 10 : 6;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = strokeColor;
+      ctx.strokeText(ln, cx, y);
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(ln, cx, y);
+  });
+  ctx.restore();
+}
+
+function drawContainedPlate(img, x, y, w, h, zoom) {
+  if (img && img.complete && img.naturalWidth > 0) {
+    const sc = Math.max(w / img.naturalWidth, h / img.naturalHeight) * (zoom || 1.04);
+    const dw = img.naturalWidth * sc;
+    const dh = img.naturalHeight * sc;
+    ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  } else {
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, PAL.bg || '#1e1b18');
+    g.addColorStop(1, '#0d0c0b');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, w, h);
+  }
+}
+
+function drawHUD(beat, beatIdx, lt, t) {
+  const layout = pickLayoutId();
+  const prog = clamp01(t / TOTAL_DUR);
+  const beatDur = Math.max(0.1, beat.end - beat.start);
+  const beatProg = clamp01(lt / beatDur);
+  const enter = springSettle(lt / 0.50);
+  const exit = clamp01((beat.end - t) / 0.35);
+  const alpha = clamp01(Math.min(enter * 1.25, exit));
+  const capText = beat.hi_caption || beat.hi_narration || '';
+  const totalBeats = Math.max(1, BEATS.length);
+  const img = IMGS[beatIdx];
+
+  ctx.save();
+  ctx.globalAlpha = layout === 'minimal_documentary' ? 0.16 : 0.24;
   ctx.drawImage(grainCanvas, 0, 0, W, H);
   ctx.restore();
 
-  // Bottom readability scrim
-  const scrim = ctx.createLinearGradient(0, H * 0.56, 0, H);
-  scrim.addColorStop(0, 'rgba(0,0,0,0)');
-  scrim.addColorStop(0.55, 'rgba(10,10,10,0.52)');
-  scrim.addColorStop(1, 'rgba(10,10,10,0.88)');
-  ctx.fillStyle = scrim;
-  ctx.fillRect(0, H * 0.56, W, H * 0.44);
+  // 1. CINEMA LETTERBOX (@sarbloh.dev widescreen bars)
+  if (layout === 'cinema_letterbox') {
+    const barH = P ? Math.round(H * 0.26) : Math.round(H * 0.12);
+    ctx.fillStyle = '#070707';
+    ctx.fillRect(0, 0, W, barH);
+    ctx.fillRect(0, H - barH, W, barH);
+    ctx.fillStyle = PAL.accent;
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(0, barH - 2, W * prog, 2);
+    ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `700 ${P ? 24 : 13}px "Liberation Mono", ui-monospace, monospace`;
+    ctx.fillText(`${String(CFG.sealTop || 'UPSC')} · ${beat.date || 'HISTORICAL BRIEF'}`, W / 2, barH * 0.42);
+    ctx.fillStyle = '#F7F1E5';
+    ctx.font = `700 ${P ? 52 : 28}px "Liberation Serif", Georgia, serif`;
+    ctx.fillText(beat.label || '', W / 2, barH * 0.72);
+    ctx.restore();
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, H - barH * 0.50, P ? W - 120 : 980, `600 ${P ? 46 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 64 : 34, '#F7F2E8', null, 0);
+    ctx.restore();
+    return;
+  }
 
-  const m = P ? 36 : 22;
-  drawDynamicBorder(m);
+  // 2. MAGAZINE POSTER (Giant top headline + full-bleed bottom ribbon)
+  if (layout === 'magazine_poster') {
+    const topGrad = ctx.createLinearGradient(0, 0, 0, H * 0.36);
+    topGrad.addColorStop(0, 'rgba(8,8,10,0.90)');
+    topGrad.addColorStop(1, 'rgba(8,8,10,0)');
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, 0, W, H * 0.36);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const pillY = P ? 116 : 40;
+    ctx.fillStyle = PAL.accent;
+    const pillW = P ? 260 : 150, pillH = P ? 48 : 26;
+    ctx.beginPath(); ctx.roundRect(W / 2 - pillW / 2, pillY, pillW, pillH, 999); ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${P ? 22 : 12}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${CFG.sealTop || 'UPSC'} · ${beat.num}/${String(totalBeats).padStart(2, '0')}`, W / 2, pillY + pillH / 2);
+    ctx.fillStyle = '#FFF9EE';
+    ctx.font = `800 ${P ? 68 : 38}px "Liberation Serif", Georgia, serif`;
+    const headLines = wrapLines(beat.label || '', P ? W - 120 : 900).slice(0, 2);
+    headLines.forEach((ln, i) => ctx.fillText(ln, W / 2, pillY + pillH + (P ? 68 : 38) + i * (P ? 76 : 42)));
+    const ruleY = pillY + pillH + (P ? 68 : 38) + headLines.length * (P ? 76 : 42) - (P ? 24 : 12);
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(W / 2 - (P ? 80 : 48), ruleY, P ? 160 : 96, P ? 8 : 5);
+    ctx.restore();
+    const ribH = P ? 290 : 120;
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(0, H - ribH, W, ribH);
+    ctx.fillStyle = '#111111';
+    ctx.fillRect(0, H - ribH, W * prog, P ? 10 : 6);
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, H - ribH * 0.48, P ? W - 100 : 1000, `700 ${P ? 46 : 25}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 62 : 34, '#FFFFFF', null, 0);
+    ctx.restore();
+    return;
+  }
 
-  // Progress bar
-  const prog = clamp01(t / TOTAL_DUR);
-  ctx.fillStyle = 'rgba(242,232,212,0.22)';
-  ctx.fillRect(m + 8, m + 8, W - (m + 8)*2, P ? 8 : 5);
+  // 3. SPLIT CARD EDITORIAL (Top visual + bottom solid cream panel)
+  if (layout === 'split_card_editorial') {
+    const splitY = P ? Math.round(H * 0.58) : Math.round(H * 0.66);
+    ctx.fillStyle = '#F4EFE4';
+    ctx.fillRect(0, splitY, W, H - splitY);
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(0, splitY, W, P ? 14 : 8);
+    ctx.save();
+    ctx.fillStyle = 'rgba(18,16,14,0.84)';
+    ctx.beginPath(); ctx.roundRect(W - (P ? 190 : 115), P ? 56 : 24, P ? 140 : 88, P ? 54 : 32, 8); ctx.fill();
+    ctx.fillStyle = '#F7F1E5';
+    ctx.font = `700 ${P ? 26 : 15}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${beat.num} / ${String(totalBeats).padStart(2, '0')}`, W - (P ? 120 : 71), (P ? 56 : 24) + (P ? 27 : 16));
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const padX = P ? 76 : 56;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `800 ${P ? 28 : 15}px "Liberation Sans", sans-serif`;
+    ctx.fillText(`${CFG.sealTop || 'UPSC'} · ${(beat.date || 'KEY POINT').toUpperCase()}`, padX, splitY + (P ? 58 : 26));
+    ctx.fillStyle = '#161412';
+    ctx.font = `800 ${P ? 62 : 34}px "Liberation Serif", Georgia, serif`;
+    const hl = wrapLines(beat.label || '', W - padX * 2).slice(0, 2);
+    hl.forEach((ln, i) => ctx.fillText(ln, padX, splitY + (P ? 110 : 52) + i * (P ? 70 : 38)));
+    const capTop = splitY + (P ? 120 : 58) + hl.length * (P ? 72 : 38) + (P ? 30 : 12);
+    ctx.font = `600 ${P ? 46 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+    wrapLines(capText, W - padX * 2).forEach((ln, i) => ctx.fillText(ln, padX, capTop + i * (P ? 64 : 34)));
+    ctx.restore();
+    const segY = H - (P ? 78 : 28), gap = P ? 14 : 8, totalW = W - (P ? 152 : 112);
+    const segW = (totalW - gap * (totalBeats - 1)) / totalBeats;
+    for (let i = 0; i < totalBeats; i++) {
+      ctx.fillStyle = i <= beatIdx ? PAL.accent : 'rgba(22,20,18,0.18)';
+      ctx.fillRect((P ? 76 : 56) + i * (segW + gap), segY, segW, P ? 12 : 6);
+    }
+    return;
+  }
+
+  // 4. POLAROID ARCHIVE (Tilted framed vintage photo + tape + typewriter stamp)
+  if (layout === 'polaroid_archive') {
+    ctx.fillStyle = 'rgba(22, 19, 16, 0.86)';
+    ctx.fillRect(0, 0, W, H);
+    const cardW = P ? W - 150 : 720, cardH = P ? Math.round(H * 0.56) : Math.round(H * 0.68);
+    const tilt = (beatIdx % 2 === 0 ? -1 : 1) * 0.022;
+    ctx.save();
+    ctx.translate(W / 2, P ? H * 0.43 : H * 0.44);
+    ctx.rotate(tilt);
+    ctx.shadowColor = 'rgba(0,0,0,0.68)'; ctx.shadowBlur = 45; ctx.shadowOffsetY = 20;
+    ctx.fillStyle = '#F3ECE0';
+    ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
+    ctx.shadowColor = 'transparent';
+    const pad = P ? 28 : 18, botPad = P ? 120 : 62;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(-cardW / 2 + pad, -cardH / 2 + pad, cardW - pad * 2, cardH - pad - botPad); ctx.clip();
+    drawContainedPlate(img, -cardW / 2 + pad, -cardH / 2 + pad, cardW - pad * 2, cardH - pad - botPad, 1.03 + 0.05 * beatProg);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(226, 210, 174, 0.72)';
+    ctx.fillRect(P ? -64 : -46, -cardH / 2 - (P ? 22 : 12), P ? 128 : 92, P ? 42 : 24);
+    ctx.fillStyle = '#2B241E';
+    ctx.font = `700 ${P ? 32 : 18}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${beat.date || 'ARCHIVE'} · ${beat.label || ''}`.slice(0, 34), 0, cardH / 2 - botPad / 2);
+    ctx.restore();
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, P ? H - 290 : H - 88, P ? W - 120 : 940, `600 ${P ? 46 : 25}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 64 : 34, '#F5EFE2', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 5. BOLD KINETIC HUD (Stories bar + watermark number + yellow stroked caption)
+  if (layout === 'bold_kinetic_hud') {
+    const shade = ctx.createLinearGradient(0, 0, 0, H);
+    shade.addColorStop(0, 'rgba(0,0,0,0.45)'); shade.addColorStop(0.5, 'rgba(0,0,0,0.18)'); shade.addColorStop(1, 'rgba(0,0,0,0.84)');
+    ctx.fillStyle = shade; ctx.fillRect(0, 0, W, H);
+    const mx = P ? 42 : 28, by = P ? 56 : 22, gap = P ? 12 : 8;
+    const sw = (W - mx * 2 - gap * (totalBeats - 1)) / totalBeats;
+    for (let i = 0; i < totalBeats; i++) {
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.fillRect(mx + i * (sw + gap), by, sw, P ? 10 : 6);
+      if (i <= beatIdx) {
+        ctx.fillStyle = PAL.accent;
+        ctx.fillRect(mx + i * (sw + gap), by, sw * (i < beatIdx ? 1 : beatProg), P ? 10 : 6);
+      }
+    }
+    ctx.save();
+    ctx.globalAlpha = 0.22 * alpha;
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `900 ${P ? 320 : 190}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(beat.num || '01'), W / 2, P ? H * 0.62 : H * 0.54);
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(W / 2, P ? H - 520 : H - 200);
+    ctx.rotate(-0.045);
+    ctx.fillStyle = PAL.accent;
+    const lbl = (beat.label || `POINT ${beat.num}`).toUpperCase().slice(0, 26);
+    ctx.font = `800 ${P ? 38 : 22}px "Liberation Sans", sans-serif`;
+    const bw = Math.min(W - 120, ctx.measureText(lbl).width + (P ? 76 : 48)), bh = P ? 78 : 44;
+    ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
+    ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, 0, 2);
+    ctx.restore();
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, P ? H - 300 : H - 90, P ? W - 110 : 980, `800 ${P ? 50 : 28}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 68 : 38, '#FFE066', 'rgba(0,0,0,0.94)', 14);
+    ctx.restore();
+    return;
+  }
+
+  // 6. MINIMAL DOCUMENTARY (Netflix/BBC pure frame, zero boxes/rails/stamps)
+  if (layout === 'minimal_documentary') {
+    const docScrim = ctx.createLinearGradient(0, H * 0.62, 0, H);
+    docScrim.addColorStop(0, 'rgba(0,0,0,0)'); docScrim.addColorStop(1, 'rgba(0,0,0,0.84)');
+    ctx.fillStyle = docScrim; ctx.fillRect(0, H * 0.62, W, H * 0.38);
+    ctx.save(); ctx.globalAlpha = alpha * 0.92;
+    const ey = P ? 84 : 40, ex = P ? 60 : 42;
+    ctx.fillStyle = PAL.accent;
+    ctx.beginPath(); ctx.arc(ex, ey, P ? 8 : 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#F7F2E8';
+    ctx.font = `600 ${P ? 28 : 15}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${beat.label || ''}  ·  ${beat.date || CFG.sealTop || 'UPSC'}`, ex + (P ? 24 : 14), ey);
+    ctx.restore();
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, P ? H - 270 : H - 92, P ? W - 140 : 940, `700 ${P ? 48 : 26}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 66 : 36, '#FFFFFF', null, 18);
+    ctx.restore();
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(0, H - (P ? 6 : 4), W * prog, P ? 6 : 4);
+    return;
+  }
+
+  // 7. NEWSPAPER BROADSHEET (Aged newsprint masthead + double rules + framed plate)
+  if (layout === 'newspaper_broadsheet') {
+    ctx.fillStyle = '#EDE4CE';
+    ctx.fillRect(0, 0, W, H);
+    const m = P ? 56 : 38;
+    ctx.strokeStyle = '#1B1815';
+    ctx.lineWidth = P ? 4 : 2;
+    ctx.strokeRect(m, m, W - m * 2, H - m * 2);
+    // Masthead
+    ctx.fillStyle = '#1B1815';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `900 ${P ? 56 : 32}px "Liberation Serif", Georgia, serif`;
+    ctx.fillText('THE DAILY DISPATCH', W / 2, m + (P ? 74 : 40));
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(m + 20, m + (P ? 124 : 66), W - (m + 20) * 2, P ? 6 : 4);
+    ctx.fillStyle = '#2B2520';
+    ctx.font = `700 ${P ? 24 : 13}px "Liberation Mono", monospace`;
+    ctx.fillText(`${CFG.sealTop || 'UPSC'} EDITION  ·  ${beat.date || 'ARCHIVE'}  ·  NO. ${beat.num}`, W / 2, m + (P ? 162 : 88));
+    ctx.fillStyle = '#1B1815';
+    ctx.fillRect(m + 20, m + (P ? 190 : 104), W - (m + 20) * 2, 2);
+    // Framed photo mid-page
+    const px = m + (P ? 28 : 22), py = m + (P ? 230 : 122), pw = W - (m + (P ? 28 : 22)) * 2, ph = P ? Math.round(H * 0.44) : Math.round(H * 0.50);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(px, py, pw, ph); ctx.clip();
+    drawContainedPlate(img, px, py, pw, ph, 1.03 + 0.05 * beatProg);
+    ctx.restore();
+    ctx.strokeStyle = '#1B1815'; ctx.lineWidth = P ? 4 : 2;
+    ctx.strokeRect(px, py, pw, ph);
+    // Headline + caption below
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#161310';
+    ctx.font = `800 ${P ? 56 : 30}px "Liberation Serif", Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText((beat.label || '').slice(0, 32), W / 2, py + ph + (P ? 76 : 38));
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(W / 2 - (P ? 60 : 40), py + ph + (P ? 116 : 62), P ? 120 : 80, P ? 5 : 3);
+    drawCaptionText(capText, W / 2, H - m - (P ? 185 : 58), pw - 20, `600 ${P ? 42 : 22}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 58 : 30, '#221D18', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 8. SIDE RAIL SWISS (Asymmetric left colored pillar + rotated title)
+  if (layout === 'side_rail_swiss') {
+    const railW = P ? Math.round(W * 0.17) : Math.round(W * 0.11);
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(0, 0, railW, H);
+    // Rotated bold chapter label inside rail
+    ctx.save();
+    ctx.translate(railW / 2, H / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${P ? 44 : 26}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${beat.num}  ·  ${(beat.label || '').toUpperCase().slice(0, 26)}`, 0, 0);
+    ctx.restore();
+    // Vertical progress inside right edge of rail
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.fillRect(railW - (P ? 10 : 6), 0, P ? 10 : 6, H * prog);
+    // Right-side clean lower scrim + left-aligned caption
+    const sc = ctx.createLinearGradient(0, H * 0.62, 0, H);
+    sc.addColorStop(0, 'rgba(0,0,0,0)'); sc.addColorStop(1, 'rgba(10,10,12,0.88)');
+    ctx.fillStyle = sc; ctx.fillRect(railW, H * 0.62, W - railW, H * 0.38);
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, railW + (P ? 54 : 38), H - (P ? 260 : 94), W - railW - (P ? 110 : 80), `700 ${P ? 46 : 25}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 64 : 34, '#FFFFFF', null, 12, 'left');
+    ctx.restore();
+    return;
+  }
+
+  // 9. NEON CYBER CARD (Chamfered tech corners + glowing accent readout)
+  if (layout === 'neon_cyber_card') {
+    const shade = ctx.createLinearGradient(0, 0, 0, H);
+    shade.addColorStop(0, 'rgba(4,12,20,0.58)'); shade.addColorStop(0.5, 'rgba(4,12,20,0.16)'); shade.addColorStop(1, 'rgba(4,12,20,0.92)');
+    ctx.fillStyle = shade; ctx.fillRect(0, 0, W, H);
+    const m = P ? 48 : 30, cl = P ? 64 : 40;
+    ctx.strokeStyle = PAL.accent;
+    ctx.lineWidth = P ? 6 : 4;
+    ctx.shadowColor = PAL.accent; ctx.shadowBlur = 18;
+    [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]].forEach(([x, y, sx, sy]) => {
+      ctx.beginPath(); ctx.moveTo(x, y + sy * cl); ctx.lineTo(x, y); ctx.lineTo(x + sx * cl, y); ctx.stroke();
+    });
+    ctx.shadowBlur = 0;
+    // Top readout bar
+    ctx.fillStyle = 'rgba(8,22,34,0.82)';
+    ctx.fillRect(m + 24, m + 22, P ? 500 : 320, P ? 58 : 34);
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `700 ${P ? 26 : 15}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`SYS // NODE_${beat.num}  [${Math.round(prog * 100)}%]`, m + 46, m + (P ? 51 : 39));
+    // Bottom glowing side-bar caption
+    const boxY = H - (P ? 360 : 140), boxH = P ? 210 : 94;
+    ctx.fillStyle = 'rgba(6,18,28,0.86)';
+    ctx.fillRect(m + 20, boxY, W - (m + 20) * 2, boxH);
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(m + 20, boxY, P ? 10 : 6, boxH);
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2 + (P ? 10 : 6), boxY + boxH / 2, W - (m + 60) * 2, `700 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 60 : 32, '#E8FBFF', null, 8);
+    ctx.restore();
+    return;
+  }
+
+  // 10. CIRCULAR SPOTLIGHT (Dark moody canvas + crisp glowing circle portal)
+  if (layout === 'circular_spotlight') {
+    ctx.fillStyle = 'rgba(12,12,14,0.92)';
+    ctx.fillRect(0, 0, W, H);
+    const cx = W / 2, cy = P ? H * 0.42 : H * 0.43;
+    const rad = P ? Math.round(W * 0.41) : Math.round(H * 0.34);
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.clip();
+    drawContainedPlate(img, cx - rad, cy - rad, rad * 2, rad * 2, 1.05 + 0.06 * beatProg);
+    ctx.restore();
+    // Outer ring + progress arc
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = P ? 6 : 4;
+    ctx.beginPath(); ctx.arc(cx, cy, rad + (P ? 18 : 12), 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = PAL.accent; ctx.lineWidth = P ? 10 : 6;
+    ctx.beginPath(); ctx.arc(cx, cy, rad + (P ? 18 : 12), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog); ctx.stroke();
+    // Header above + caption below
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#F7F2E8';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `700 ${P ? 50 : 28}px "Liberation Serif", Georgia, serif`;
+    ctx.fillText(beat.label || '', cx, cy - rad - (P ? 90 : 48));
+    drawCaptionText(capText, cx, P ? H - 290 : H - 80, P ? W - 120 : 960, `600 ${P ? 46 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 64 : 32, '#F7F2E8', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 11. COMIC PANEL STRIP (Thick black ink border + offset drop-shadow caption)
+  if (layout === 'comic_panel_strip') {
+    const bw = P ? 22 : 14;
+    ctx.strokeStyle = '#11100E';
+    ctx.lineWidth = bw;
+    ctx.strokeRect(bw / 2, bw / 2, W - bw, H - bw);
+    // Starburst/circle badge top-left
+    const bx = P ? 110 : 66, by = P ? 116 : 64, br = P ? 60 : 34;
+    ctx.save();
+    ctx.fillStyle = PAL.accent;
+    ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#11100E'; ctx.lineWidth = P ? 8 : 5; ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `900 ${P ? 44 : 24}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`#${beat.num}`, bx, by + 2);
+    ctx.restore();
+    // Hard offset comic narration box at bottom
+    const cw = P ? W - 120 : 920, ch = P ? 230 : 106;
+    const cx = (W - cw) / 2, cy = H - ch - (P ? 110 : 42);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#11100E';
+    ctx.fillRect(cx + (P ? 14 : 8), cy + (P ? 14 : 8), cw, ch);
+    ctx.fillStyle = '#FFF8DC';
+    ctx.fillRect(cx, cy, cw, ch);
+    ctx.strokeStyle = '#11100E'; ctx.lineWidth = P ? 8 : 5;
+    ctx.strokeRect(cx, cy, cw, ch);
+    drawCaptionText(capText, W / 2, cy + ch / 2, cw - 64, `800 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 60 : 32, '#141210', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 12. QUOTE MONOLITH (Inset plate + giant quote mark + pull-quote typography)
+  if (layout === 'quote_monolith') {
+    ctx.fillStyle = 'rgba(16,14,12,0.88)';
+    ctx.fillRect(0, 0, W, H);
+    const pw = P ? W - 160 : 540, ph = P ? Math.round(H * 0.38) : Math.round(H * 0.62);
+    const px = P ? 80 : W - pw - 56, py = P ? 120 : (H - ph) / 2;
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.clip();
+    drawContainedPlate(img, px, py, pw, ph, 1.04 + 0.04 * beatProg);
+    ctx.restore();
+    ctx.strokeStyle = PAL.accent; ctx.lineWidth = P ? 4 : 3;
+    ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.stroke();
+    // Giant decorative quote mark
+    ctx.save(); ctx.globalAlpha = alpha;
+    const qx = P ? 82 : 64, qy = P ? py + ph + 130 : 210;
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `900 ${P ? 180 : 120}px "Liberation Serif", Georgia, serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('“', qx, qy);
+    drawCaptionText(capText, qx + 8, P ? qy + 150 : 380, P ? W - 160 : 560, `700 ${P ? 48 : 28}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 66 : 38, '#F6F0E4', null, 0, 'left');
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `700 ${P ? 28 : 16}px "Liberation Mono", monospace`;
+    ctx.fillText(`— ${beat.label || ''} (${beat.date || 'UPSC'})`, qx + 8, P ? H - 220 : 560);
+    ctx.restore();
+    return;
+  }
+
+  // 13. BLUEPRINT SCHEMATIC (Drafting grid + top-right legend block + mono HUD)
+  if (layout === 'blueprint_schematic') {
+    ctx.fillStyle = 'rgba(10,24,42,0.42)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(170,220,255,0.16)'; ctx.lineWidth = 1;
+    const step = P ? 80 : 60;
+    for (let x = 0; x < W; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.restore();
+    const m = P ? 40 : 26;
+    ctx.strokeStyle = 'rgba(200,235,255,0.68)'; ctx.lineWidth = P ? 3 : 2;
+    ctx.strokeRect(m, m, W - m * 2, H - m * 2);
+    // Title block top-right
+    const tw = P ? 360 : 240, th = P ? 110 : 68;
+    ctx.fillStyle = 'rgba(8,22,40,0.88)';
+    ctx.fillRect(W - m - tw, m, tw, th);
+    ctx.strokeRect(W - m - tw, m, tw, th);
+    ctx.fillStyle = '#B8E4FF';
+    ctx.font = `700 ${P ? 22 : 12}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`FIG ${beat.num}/${String(totalBeats).padStart(2, '0')} · ${CFG.sealTop || 'UPSC'}`, W - m - tw + 18, m + th * 0.34);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText((beat.date || 'SCHEMATIC').slice(0, 18), W - m - tw + 18, m + th * 0.70);
+    // Drafting bottom bar
+    const bh = P ? 230 : 104, by = H - m - bh;
+    ctx.fillStyle = 'rgba(8,22,40,0.90)';
+    ctx.fillRect(m, by, W - m * 2, bh);
+    ctx.strokeRect(m, by, W - m * 2, bh);
+    ctx.fillStyle = PAL.accent;
+    ctx.fillRect(m, by, (W - m * 2) * prog, P ? 8 : 5);
+    ctx.save(); ctx.globalAlpha = alpha;
+    drawCaptionText(capText, W / 2, by + bh / 2, W - m * 2 - 70, `600 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 60 : 32, '#EBF7FF', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 14. DIPTYCH GLASS (Floating frosted glass card + circular beat ring)
+  if (layout === 'diptych_glass') {
+    const r = P ? 48 : 30, rx = P ? 96 : 62, ry = P ? 104 : 62;
+    ctx.save();
+    ctx.fillStyle = 'rgba(20,20,24,0.60)';
+    ctx.beginPath(); ctx.arc(rx, ry, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = P ? 7 : 5; ctx.stroke();
+    ctx.strokeStyle = PAL.accent; ctx.lineWidth = P ? 7 : 5;
+    ctx.beginPath(); ctx.arc(rx, ry, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog); ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${P ? 32 : 18}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(beat.num || '01'), rx, ry + 1);
+    ctx.restore();
+    // Floating glass card at bottom
+    const gw = P ? W - 96 : 940, gh = P ? 280 : 126;
+    const gx = (W - gw) / 2, gy = H - gh - (P ? 120 : 40);
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(18,18,22,0.72)';
+    ctx.beginPath(); ctx.roundRect(gx, gy, gw, gh, P ? 28 : 16); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.34)'; ctx.lineWidth = P ? 3 : 2; ctx.stroke();
+    ctx.fillStyle = PAL.accent;
+    ctx.font = `800 ${P ? 26 : 14}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText((beat.label || '').toUpperCase(), W / 2, gy + (P ? 56 : 28));
+    drawCaptionText(capText, W / 2, gy + gh * 0.60, gw - 76, `600 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 60 : 32, '#FFFFFF', null, 0);
+    ctx.restore();
+    return;
+  }
+
+  // 15. VINTAGE FILM FRAME (35mm sprocket holes left & right + amber frame code)
+  if (layout === 'vintage_film_frame') {
+    const sw = P ? 86 : 52;
+    ctx.fillStyle = '#0D0B09';
+    ctx.fillRect(0, 0, sw, H);
+    ctx.fillRect(W - sw, 0, sw, H);
+    const holeW = P ? 40 : 24, holeH = P ? 58 : 34, step = P ? 116 : 68;
+    ctx.fillStyle = '#2B251F';
+    for (let y = 20; y < H; y += step) {
+      ctx.beginPath(); ctx.roundRect((sw - holeW) / 2, y, holeW, holeH, 8); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(W - sw + (sw - holeW) / 2, y, holeW, holeH, 8); ctx.fill();
+    }
+    const sc = ctx.createLinearGradient(0, H * 0.66, 0, H);
+    sc.addColorStop(0, 'rgba(0,0,0,0)'); sc.addColorStop(1, 'rgba(10,8,6,0.88)');
+    ctx.fillStyle = sc; ctx.fillRect(sw, H * 0.66, W - sw * 2, H * 0.34);
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#F2B84B';
+    ctx.font = `700 ${P ? 26 : 14}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(`35MM  ·  FRAME ${beat.num}A  ·  ${beat.date || 'ARCHIVE'}`, sw + (P ? 36 : 22), P ? 78 : 36);
+    drawCaptionText(capText, W / 2, H - (P ? 220 : 78), W - sw * 2 - 60, `600 ${P ? 46 : 25}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 62 : 34, '#FFF6E0', null, 12);
+    ctx.restore();
+    return;
+  }
+
+  // 16. INVERTED DUOTONE DECK (Bold colored top block + bottom full-bleed art)
+  const headH = P ? Math.round(H * 0.31) : Math.round(H * 0.24);
   ctx.fillStyle = PAL.accent;
-  ctx.fillRect(m + 8, m + 8, (W - (m + 8)*2) * prog, P ? 8 : 5);
-
-  // Corner seal
-  const s = P ? 96 : 52;
-  ctx.save();
-  ctx.translate(W - m - s * 0.85, m + s * 1.0);
-  ctx.rotate(-0.035);
-  ctx.fillStyle = PAL.accent;
-  ctx.fillRect(-s/2, -s/2, s, s);
-  ctx.strokeStyle = '#F3ECE0';
-  ctx.lineWidth = P ? 3 : 1.8;
-  ctx.strokeRect(-s/2 + 5, -s/2 + 5, s - 10, s - 10);
-  ctx.fillStyle = '#F3ECE0';
-  ctx.font = `700 ${Math.round(s * 0.27)}px "Liberation Serif", Georgia, serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(CFG.sealTop || 'UPSC').slice(0, 4), 0, -s * 0.14);
-  ctx.font = `700 ${Math.round(s * 0.22)}px "Liberation Serif", Georgia, serif`;
-  ctx.fillText(String(CFG.sealBottom || 'PCS').slice(0, 4), 0, s * 0.18);
-  ctx.restore();
-
-  // Left reactive timeline rail
-  const railX = P ? 68 : 48;
-  const topY = P ? 260 : 128;
-  const botY = P ? H - 480 : 540;
-  const railH = botY - topY;
-  ctx.save();
-  ctx.strokeStyle = 'rgba(242,232,212,0.30)';
-  ctx.lineWidth = P ? 4 : 2.2;
-  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, botY); ctx.stroke();
-  ctx.strokeStyle = PAL.accent;
-  ctx.lineWidth = P ? 5 : 3;
-  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, topY + railH * prog); ctx.stroke();
-  BEATS.forEach((b, i) => {
-    const ny = topY + (b.start / TOTAL_DUR) * railH;
-    const active = i === beatIdx;
-    ctx.fillStyle = active ? PAL.accent : (i < beatIdx ? '#F3ECE0' : 'rgba(242,232,212,0.42)');
-    ctx.beginPath(); ctx.arc(railX, ny, active ? (P ? 11 : 6) : (P ? 6 : 3.5), 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(0, 0, W, headH);
+  ctx.fillStyle = '#111111';
+  ctx.fillRect(0, headH - (P ? 10 : 6), W * prog, P ? 10 : 6);
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(255,255,255,0.86)';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = `800 ${P ? 28 : 14}px "Liberation Mono", monospace`;
+  ctx.fillText(`${CFG.sealTop || 'UPSC'}  ·  ${beat.num}/${String(totalBeats).padStart(2, '0')}  ·  ${beat.date || ''}`, P ? 68 : 48, P ? 84 : 26);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `900 ${P ? 68 : 38}px "Liberation Serif", Georgia, serif`;
+  wrapLines(beat.label || '', W - (P ? 136 : 96)).slice(0, 2).forEach((ln, i) => {
+    ctx.fillText(ln, P ? 68 : 48, (P ? 150 : 60) + i * (P ? 78 : 42));
   });
   ctx.restore();
-
-  const enter = springSettle(lt / 0.52);
-  const exit = clamp01((beat.end - t) / 0.35);
-  const alpha = clamp01(Math.min(enter * 1.25, exit));
-  const lx = P ? 96 : 74;
-
-  // Top-left style/chapter badge
-  ctx.save();
-  ctx.fillStyle = 'rgba(14,12,10,0.80)';
-  const th = P ? 56 : 28;
-  const tw = P ? 490 : 300;
-  const ty = P ? 84 : 46;
-  ctx.fillRect(lx, ty, tw, th);
-  ctx.fillStyle = PAL.accent;
-  ctx.fillRect(lx, ty, P ? 7 : 4, th);
-  ctx.fillStyle = '#F7F0E4';
-  ctx.font = `700 ${P ? 22 : 12}px "Liberation Mono", ui-monospace, monospace`;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`CH.${beat.num} // ${beat.date || 'UPSC'} // ${t.toFixed(1)}s`, lx + 18, ty + th / 2);
-  ctx.restore();
-
-  // Dynamic kinetic chapter title
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate((1 - clamp01(enter)) * -24, 0);
-  ctx.font = `700 ${P ? 50 : 28}px ${ST.font_title || '"Liberation Serif", Georgia, serif'}`;
-  const titleStr = `${beat.num} · ${beat.label || ''}`;
-  const titleY = P ? H - 432 : 548;
-  ctx.fillStyle = 'rgba(0,0,0,0.72)';
-  ctx.fillText(titleStr, lx + 3, titleY + 3);
-  ctx.fillStyle = '#FFF9EE';
-  ctx.fillText(titleStr, lx, titleY);
-  ctx.fillStyle = PAL.accent;
-  ctx.fillRect(lx, titleY + (P ? 14 : 9), Math.min(W - lx * 2, ctx.measureText(titleStr).width * 0.5), P ? 6 : 4);
-  ctx.restore();
-
-  // Dynamic Hindi caption bar matching style's caption_skin
-  ctx.save();
-  ctx.globalAlpha = alpha * 0.98;
-  ctx.font = `700 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
-  const maxBarW = P ? W - 110 : 940;
-  const lines = wrapLines(beat.hi_caption || beat.hi_narration || '', maxBarW - 60);
-  const lineH = P ? 60 : 34;
-  const barH = Math.max(P ? 120 : 56, lines.length * lineH + (P ? 44 : 24));
-  const barX = (W - maxBarW) / 2;
-  const barY = P ? H - 350 : 596;
-  const skin = ST.caption_skin || 'frosted_pill';
-
-  if (skin === 'poster_block') {
-    ctx.fillStyle = PAL.accent;
-    ctx.fillRect(barX, barY, maxBarW, barH);
-    ctx.fillStyle = '#FFFFFF';
-  } else if (skin === 'mono_hud') {
-    ctx.fillStyle = 'rgba(10,14,18,0.88)';
-    ctx.fillRect(barX, barY, maxBarW, barH);
-    ctx.strokeStyle = PAL.accent;
-    ctx.lineWidth = P ? 3 : 2;
-    ctx.strokeRect(barX, barY, maxBarW, barH);
-    ctx.fillStyle = '#F7F9FC';
-  } else if (skin === 'underline_editorial') {
-    ctx.fillStyle = 'rgba(14,12,10,0.80)';
-    ctx.fillRect(barX, barY, maxBarW, barH);
-    ctx.fillStyle = PAL.accent;
-    ctx.fillRect(barX, barY + barH - 6, maxBarW, 6);
-    ctx.fillStyle = '#FFF9EE';
-  } else {
-    ctx.fillStyle = 'rgba(14,12,10,0.84)';
-    ctx.beginPath(); ctx.roundRect(barX, barY, maxBarW, barH, P ? 14 : 8); ctx.fill();
-    ctx.strokeStyle = 'rgba(242,232,212,0.34)';
-    ctx.lineWidth = P ? 2.5 : 1.2;
-    ctx.stroke();
-    ctx.fillStyle = '#FFF9EE';
-  }
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const startY = barY + barH / 2 - ((lines.length - 1) * lineH) / 2;
-  lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * lineH));
+  // Clean floating dark pill near bottom
+  const pw2 = P ? W - 110 : 940, ph2 = P ? 210 : 96;
+  const py2 = H - ph2 - (P ? 110 : 34);
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(12,12,14,0.86)';
+  ctx.beginPath(); ctx.roundRect((W - pw2) / 2, py2, pw2, ph2, P ? 18 : 10); ctx.fill();
+  drawCaptionText(capText, W / 2, py2 + ph2 / 2, pw2 - 64, `700 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`, P ? 60 : 32, '#FFFFFF', null, 0);
   ctx.restore();
 }
 

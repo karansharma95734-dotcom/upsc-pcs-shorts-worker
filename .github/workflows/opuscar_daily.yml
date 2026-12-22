@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       topic:
-        description: "UPSC / Punjab PCS topic for the video"
-        required: true
+        description: "Topic (leave as AUTO to rotate across 72 UPSC/PCS/History topics)"
+        required: false
+        default: "AUTO"
         type: string
       output_format:
         description: "Render format: 9x16 | 16x9 | both"
@@ -50,13 +51,14 @@ jobs:
           playwright install chromium
           playwright install-deps chromium
 
-      - name: Plan 7-beat narrative storyboard
+      - name: Plan rotating style + format + topic storyboard
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TOPIC: ${{ github.event.inputs.topic }}
+          TOPIC: ${{ github.event.inputs.topic || 'AUTO' }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: python3 plan_fusion.py
 
-      - name: Render 5-Skill Fusion video
+      - name: Render 108-Style Fusion video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}

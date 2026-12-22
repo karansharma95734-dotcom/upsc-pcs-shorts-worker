@@ -133,15 +133,40 @@ def make_ambient_bed(total_samples, scene_starts):
     return bed
 
 def extract_scenes(plan):
-    raw = plan.get("scenes") or plan.get("beats") or plan.get("slides") or []
+    raw = plan.get("beats") or plan.get("scenes") or plan.get("slides") or []
     scenes = []
     for i, item in enumerate(raw):
-        title = item.get("title") or item.get("headline") or item.get("kicker") or plan.get("yt_title") or f"Scene {i + 1}"
-        nar = item.get("narration") or item.get("voiceover") or item.get("hindi") or item.get("text") or item.get("subtitle") or ""
+        title = (
+            item.get("title")
+            or item.get("heading")
+            or item.get("headline")
+            or item.get("kicker")
+            or item.get("label")
+            or plan.get("yt_title")
+            or plan.get("title")
+            or f"Scene {i + 1}"
+        )
+        nar = (
+            item.get("hi_narration")
+            or item.get("narration_hi")
+            or item.get("narration")
+            or item.get("voiceover")
+            or item.get("vo")
+            or item.get("hindi")
+            or item.get("speech")
+            or item.get("script")
+            or item.get("text")
+            or item.get("subtitle")
+            or item.get("caption")
+            or item.get("en_line")
+            or ""
+        )
         scenes.append({"title": str(title).strip(), "narration": str(nar).strip()})
     if not scenes:
-        topic = plan.get("yt_title") or plan.get("topic") or "UPSC Prelims Explainer"
-        scenes = [{"title": str(topic), "narration": str(plan.get("yt_description") or topic)[:180]}]
+        topic = plan.get("yt_title") or plan.get("title") or plan.get("topic") or "UPSC Prelims Explainer"
+        fallback_nar = plan.get("script") or plan.get("hook") or plan.get("yt_description") or topic
+        scenes = [{"title": str(topic).strip(), "narration": str(fallback_nar).strip()[:240]}]
+    print(f"[scenes] loaded {len(scenes)} beats | keys={list(raw[0].keys()) if raw else []}", flush=True)
     return scenes
 
 def render_video(style, scenes, total_dur, master_wav, out_mp4, W, H):
@@ -183,6 +208,10 @@ async def main():
     build_dir = os.environ.get("BUILD_DIR", "build")
     out_dir = os.environ.get("OUT_DIR", "out")
     plan_path = os.path.join(build_dir, "scene_plan.json")
+    if not os.path.exists(plan_path):
+        alt = os.path.join(build_dir, "beats.json")
+        if os.path.exists(alt):
+            plan_path = alt
     audio_dir = os.path.join(build_dir, "lemo_audio")
     os.makedirs(audio_dir, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
@@ -212,7 +241,8 @@ async def main():
         sc["start"] = round(cur_t, 3)
         sc["end"] = round(cur_t + dur + gap, 3)
         clips.append((int(cur_t * SR), arr))
-        print(f"  [scene {i + 1}] {dur:.2f}s | {sc['title']}", flush=True)
+        status = "TTS-OK" if ok else "SILENT-FALLBACK"
+        print(f"  [scene {i + 1}] {status} {dur:.2f}s | {len(sc['narration'])} chars | {sc['title']}", flush=True)
         cur_t += dur + gap
 
     total_dur = max(3.0, cur_t + 1.0)

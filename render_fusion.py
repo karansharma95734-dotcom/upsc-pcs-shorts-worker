@@ -227,6 +227,98 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
     print(f"RENDERED {tag}: {out_mp4} ({os.path.getsize(out_mp4)} bytes)")
 
 
+
+def _split_tts_chunks(text: str, max_len: int = 160):
+    """Split Hindi/English narration into short URL-safe chunks for fallback TTS."""
+    import re
+    parts = [p.strip() for p in re.split(r"(?<=[।.!?])\s+|\n+", text.strip()) if p.strip()]
+    chunks = []
+    for p in parts:
+        while len(p) > max_len:
+            cut = p.rfind(" ", 0, max_len)
+            if cut <= 0:
+                cut = max_len
+            chunks.append(p[:cut].strip())
+            p = p[cut:].strip()
+        if p:
+            chunks.append(p)
+    return chunks or [text.strip()[:max_len]]
+
+
+def _google_translate_tts_fallback(text: str, out_mp3: str) -> bool:
+    """Zero-key HTTP fallback using Google Translate Hindi TTS."""
+    import urllib.parse
+    chunks = _split_tts_chunks(text, 160)
+    tmp_parts = []
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+    try:
+        for idx, ch in enumerate(chunks):
+            url = (
+                "https://translate.google.com/translate_tts"
+                f"?ie=UTF-8&tl=hi&client=tw-ob&q={urllib.parse.quote(ch)}"
+            )
+            r = requests.get(url, headers=headers, timeout=20)
+            if r.status_code != 200 or len(r.content) < 500:
+                print(f"[tts-fallback] Google TTS chunk {idx} failed: HTTP {r.status_code}")
+                return False
+            p_path = f"{out_mp3}.part{idx}.mp3"
+            with open(p_path, "wb") as pf:
+                pf.write(r.content)
+            tmp_parts.append(p_path)
+        if len(tmp_parts) == 1:
+            os.replace(tmp_parts[0], out_mp3)
+        else:
+            list_p = f"{out_mp3}.list.txt"
+            with open(list_p, "w", encoding="utf-8") as lf:
+                for p in tmp_parts:
+                    lf.write(f"file '{os.path.abspath(p)}'\n")
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_p, "-c", "copy", out_mp3],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            os.remove(list_p)
+            for p in tmp_parts:
+                if os.path.exists(p):
+                    os.remove(p)
+        return os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000
+    except Exception as e:
+        print(f"[tts-fallback] Google TTS exception: {e}")
+        return False
+
+
+async def synthesize_beat_tts(text: str, out_mp3: str, beat_num):
+    """3-tier resilient Hindi TTS: edge-tts retry/voice-rotate -> Google TTS -> timed silence."""
+    alt_voice = "hi-IN-SwaraNeural" if "Madhur" in VOICE else "hi-IN-MadhurNeural"
+    voices = [VOICE, alt_voice, VOICE, alt_voice]
+    backoffs = [1.5, 3.0, 5.0, 0.0]
+
+    for attempt, (v_name, delay) in enumerate(zip(voices, backoffs), 1):
+        try:
+            if os.path.exists(out_mp3):
+                os.remove(out_mp3)
+            await edge_tts.Communicate(text, v_name).save(out_mp3)
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 1000:
+                if attempt > 1:
+                    print(f"[tts] Beat {beat_num} succeeded on attempt {attempt} ({v_name})")
+                return
+        except Exception as e:
+            print(f"[tts] Beat {beat_num} edge-tts attempt {attempt}/4 ({v_name}) failed: {e}")
+            if delay:
+                await asyncio.sleep(delay)
+
+    print(f"[tts] Beat {beat_num} switching to Google Translate Hindi TTS fallback...")
+    if _google_translate_tts_fallback(text, out_mp3):
+        print(f"[tts] Beat {beat_num} synthesized via Google TTS fallback.")
+        return
+
+    est_dur = max(4.5, min(9.5, len(text.split()) * 0.42))
+    print(f"[tts] Beat {beat_num} falling back to {est_dur:.1f}s silent audio bed.")
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", f"{est_dur:.2f}", "-q:a", "4", out_mp3],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
 async def main():
     with open(BEATS_JSON, "r", encoding="utf-8") as f:
         plan = json.load(f)
@@ -238,7 +330,9 @@ async def main():
     for i, b in enumerate(beats):
         mp3 = os.path.join(TMP_DIR, f"vo_{i}.mp3")
         wav = os.path.join(TMP_DIR, f"vo_{i}.wav")
-        await edge_tts.Communicate(b["hi_narration"], VOICE).save(mp3)
+        await synthesize_beat_tts(b["hi_narration"], mp3, b["num"])
+        if i < len(beats) - 1:
+            await asyncio.sleep(0.5)
         sd = probe_dur(mp3)
         tail = 1.2 if i == len(beats) - 1 else 0.55
         slot = round(max(4.5, sd + tail), 2)

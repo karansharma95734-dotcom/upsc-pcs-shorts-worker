@@ -1,13 +1,10 @@
-"""render_fusion.py — Cinematic 5-Skill Fusion video renderer for GitHub Actions.
+"""render_fusion.py — 108-Style Rotating Cinematic Video Renderer.
 
-3-Tier Image Generation Chain (NEVER renders a blank screen):
-  1. Gemini native image generation (gemini-2.5-flash-image / gemini-2.0-flash-exp-image-generation)
-  2. Free zero-key Pollinations.ai ink-wash comic artwork (works on GH Actions runners)
-  3. Built-in procedural sumi-e Canvas illustration scenes (sun/moon, Ensō rings,
-     layered ink mountains, temple/fort domes, drifting mist, rain/embers/ash)
-
-Also generates edge-tts Hindi narration, motivated micro-SFX bed, and renders
-out/explainer_9x16.mp4 (1080x1920) and/or out/explainer_16x9.mp4 (1280x720).
+Reads out/beats.json (including dynamic `style` object) and renders:
+  1. Per-beat edge-tts Hindi narration (auto-synced durations)
+  2. 3-tier image chain: Gemini native image gen -> free Pollinations.ai -> dynamic procedural Canvas scene
+  3. Motivated micro-SFX stereo audio bed
+  4. H.264/AAC MP4 outputs: out/explainer_9x16.mp4 and/or out/explainer_16x9.mp4
 """
 import asyncio
 import base64
@@ -48,25 +45,17 @@ def probe_dur(path: str) -> float:
 def try_gemini_image(prompt: str, out_path: str) -> bool:
     if not API_KEY:
         return False
-    models = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]
-    for model in models:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={API_KEY}"
-        )
+    for model in ("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
         payload = json.dumps({
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=payload,
-            headers={"Content-Type": "application/json"}, method="POST",
-        )
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            parts = data["candidates"][0]["content"]["parts"]
-            for p in parts:
+            for p in data["candidates"][0]["content"]["parts"]:
                 inline = p.get("inlineData") or p.get("inline_data")
                 if inline and inline.get("data"):
                     raw = base64.b64decode(inline["data"])
@@ -82,14 +71,8 @@ def try_gemini_image(prompt: str, out_path: str) -> bool:
 
 def try_pollinations_image(prompt: str, out_path: str, width: int, height: int, seed: int) -> bool:
     enc = urllib.parse.quote(prompt[:420], safe="")
-    url = (
-        f"https://image.pollinations.ai/prompt/{enc}"
-        f"?width={width}&height={height}&nologo=true&enhance=false&seed={seed}"
-    )
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
-    )
+    url = f"https://image.pollinations.ai/prompt/{enc}?width={width}&height={height}&nologo=true&enhance=false&seed={seed}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"})
     try:
         with urllib.request.urlopen(req, timeout=55) as resp:
             raw = resp.read()
@@ -108,7 +91,7 @@ def generate_plate_image(prompt: str, out_path: str, width: int, height: int, se
         return True
     if try_pollinations_image(prompt, out_path, width, height, seed):
         return True
-    print(f"[img] Using built-in procedural sumi-e Canvas illustration for seed={seed}")
+    print(f"[img] Using dynamic procedural Canvas scene for seed={seed}")
     return False
 
 
@@ -146,8 +129,7 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                 right[k] += s * (1.0 if idx % 2 else 0.7)
 
         if mood == "march":
-            steps = max(2, int(dur_b / 0.55))
-            for m in range(steps):
+            for m in range(max(2, int(dur_b / 0.55))):
                 t0 = st_s + 0.35 + m * 0.52
                 for off, mul in ((0.0, 0.14), (0.18, 0.09)):
                     st = int((t0 + off) * sr)
@@ -157,8 +139,7 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                         if k >= n:
                             break
                         dt = j / sr
-                        f = 95 * math.exp(-dt * 12) + 46
-                        s = math.sin(2 * math.pi * f * dt) * math.exp(-dt * 11) * mul
+                        s = math.sin(2 * math.pi * (95 * math.exp(-dt * 12) + 46) * dt) * math.exp(-dt * 11) * mul
                         left[k] += s
                         right[k] += s
 
@@ -173,9 +154,8 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                 dt = j / sr
                 boom = math.sin(2 * math.pi * (80 * math.exp(-dt * 5) + 32) * dt) * math.exp(-dt * 2.8) * 0.48
                 pn = pn * 0.74 + rng.uniform(-1.0, 1.0) * 0.26
-                crack = pn * math.exp(-dt * 4.0) * 0.26
-                left[k] += boom + crack
-                right[k] += boom + crack
+                left[k] += boom + pn * math.exp(-dt * 4.0) * 0.26
+                right[k] += boom + pn * math.exp(-dt * 4.0) * 0.26
 
         if idx == len(beats) - 1:
             st = int((st_s + 0.15) * sr)
@@ -186,11 +166,7 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                     break
                 dt = j / sr
                 env = min(1.0, dt / 0.01) * math.exp(-dt * 0.8)
-                s = (
-                    math.sin(2 * math.pi * 146.83 * dt) * 0.55
-                    + math.sin(2 * math.pi * 293.66 * dt) * 0.25 * math.exp(-dt * 1.5)
-                    + math.sin(2 * math.pi * 412.0 * dt) * 0.12 * math.exp(-dt * 2.4)
-                ) * env * 0.28
+                s = (math.sin(2 * math.pi * 146.83 * dt) * 0.55 + math.sin(2 * math.pi * 293.66 * dt) * 0.25 * math.exp(-dt * 1.5)) * env * 0.28
                 left[k] += s
                 right[k] += s * 0.96
 
@@ -202,11 +178,7 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
         wf.setframerate(sr)
         buf = bytearray()
         for lv, rv in zip(left, right):
-            buf += struct.pack(
-                "<hh",
-                int(max(-32767, min(32767, lv * gain * 32767))),
-                int(max(-32767, min(32767, rv * gain * 32767))),
-            )
+            buf += struct.pack("<hh", int(max(-32767, min(32767, lv * gain * 32767))), int(max(-32767, min(32767, rv * gain * 32767))))
         wf.writeframes(bytes(buf))
 
 
@@ -220,6 +192,7 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
         "totalDur": total_dur,
         "sealTop": plan.get("seal_top", "UPSC"),
         "sealBottom": plan.get("seal_bottom", "PCS"),
+        "style": plan.get("style", {}),
         "beats": beats,
         "imgUrls": img_urls,
     }
@@ -246,9 +219,7 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
 
         for i in range(total_frames):
             ts = i / FPS
-            data_url = await page.evaluate(
-                f"window.renderFrame({ts:.4f}); document.getElementById('c').toDataURL('image/jpeg', 0.90);"
-            )
+            data_url = await page.evaluate(f"window.renderFrame({ts:.4f}); document.getElementById('c').toDataURL('image/jpeg', 0.90);")
             ff.stdin.write(base64.b64decode(data_url.split(",", 1)[1]))
         ff.stdin.close()
         ff.wait()
@@ -261,6 +232,7 @@ async def main():
         plan = json.load(f)
 
     beats = plan["beats"]
+    run_seed = int(plan.get("run_number", 1)) * 97
     seg_wavs = []
     cursor = 0.0
     for i, b in enumerate(beats):
@@ -270,11 +242,7 @@ async def main():
         sd = probe_dur(mp3)
         tail = 1.2 if i == len(beats) - 1 else 0.55
         slot = round(max(4.5, sd + tail), 2)
-        subprocess.run([
-            "ffmpeg", "-y", "-i", mp3,
-            "-af", f"apad=whole_dur={slot:.3f}",
-            "-ar", "44100", "-ac", "2", wav,
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-y", "-i", mp3, "-af", f"apad=whole_dur={slot:.3f}", "-ar", "44100", "-ac", "2", wav], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         b["start"] = round(cursor, 3)
         b["end"] = round(cursor + slot, 3)
         cursor += slot
@@ -287,27 +255,22 @@ async def main():
         for w in seg_wavs:
             f.write(f"file '{os.path.abspath(w)}'\n")
     vo_wav = os.path.join(TMP_DIR, "vo_all.wav")
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", vo_wav,
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", vo_wav], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     sfx_wav = os.path.join(TMP_DIR, "sfx_bed.wav")
     build_sfx_bed(sfx_wav, beats, total_dur, SR)
     mixed_wav = os.path.join(TMP_DIR, "mixed.wav")
     subprocess.run([
         "ffmpeg", "-y", "-i", vo_wav, "-i", sfx_wav,
-        "-filter_complex",
-        f"[0:a]volume=1.35[vo];[1:a]volume=0.34,afade=t=out:st={max(0.0, total_dur-2.0):.2f}:d=2.0[bg];"
-        "[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[out]",
+        "-filter_complex", f"[0:a]volume=1.35[vo];[1:a]volume=0.34,afade=t=out:st={max(0.0, total_dur-2.0):.2f}:d=2.0[bg];[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[out]",
         "-map", "[out]", "-ac", "2", mixed_wav,
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    # 3-tier plate generation
     w_img, h_img = (720, 1280) if OUTPUT_FORMAT == "9x16" else (1280, 720)
     img_urls = []
     for i, b in enumerate(beats):
         img_p = os.path.join(TMP_DIR, f"plate_{i}.png")
-        ok = generate_plate_image(b["image_prompt"], img_p, w_img, h_img, seed=1857 + i * 31)
+        ok = generate_plate_image(b["image_prompt"], img_p, w_img, h_img, seed=run_seed + i * 31)
         img_urls.append(f"file://{os.path.abspath(img_p)}" if ok else "")
 
     if OUTPUT_FORMAT in ("16x9", "both"):

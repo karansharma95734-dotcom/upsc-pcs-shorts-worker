@@ -1,18 +1,16 @@
-"""plan_fusion.py — Generate a 7-beat second-person narrative storyboard JSON
-for the 5-skill fusion UPSC/PCS illustrated ink-wash video worker.
+"""plan_fusion.py — Rotating 108-style x 8-format x 72-topic storyboard planner.
 
 Outputs:
-- out/beats.json (read by render_fusion.py)
+- out/beats.json (read by render_fusion.py, includes dynamic style object)
 - build/scene_plan.json (full legacy alias copy read by upload_youtube.py)
-
-Uses GEMINI_API_KEY with retry/backoff and automatic model-list fallback so
-deprecated/404 model IDs never break the GitHub Actions run.
 """
 import json
 import os
 import time
 import urllib.error
 import urllib.request
+
+from style_catalog import pick_run_config
 
 OUT_DIR = "out"
 BUILD_DIR = "build"
@@ -23,7 +21,7 @@ OUT_JSON = os.path.join(OUT_DIR, "beats.json")
 LEGACY_PLAN_JSON = os.path.join(BUILD_DIR, "scene_plan.json")
 
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-TOPIC = os.environ.get("TOPIC", "1857 Revolt and British Retaliation").strip()
+RAW_TOPIC = os.environ.get("TOPIC", "AUTO").strip()
 
 PREFERRED_MODELS = [
     "gemini-2.5-flash",
@@ -33,16 +31,8 @@ PREFERRED_MODELS = [
     "gemini-3.8-flash",
 ]
 
-STYLE_LOCK = (
-    "Hand-drawn 2D illustrated comic art style inspired by Japanese ink-wash sumi-e "
-    "and educational history explainer cartoons, thick clean dark ink outlines, "
-    "muted warm watercolor earth tones on textured aged parchment paper, expressive "
-    "stylized figures, zero text, zero labels, zero speech bubbles, zero watermarks."
-)
-
 
 def discover_models() -> list:
-    """Query Gemini ListModels endpoint to find live generateContent flash models."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models?key={API_KEY}"
     try:
         with urllib.request.urlopen(url, timeout=20) as resp:
@@ -78,7 +68,7 @@ def call_gemini(prompt: str) -> str:
         payload = json.dumps({
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
-                "temperature": 0.7,
+                "temperature": 0.78,
                 "responseMimeType": "application/json",
             },
         }).encode("utf-8")
@@ -120,45 +110,54 @@ def call_gemini(prompt: str) -> str:
     raise RuntimeError("All Gemini attempts failed: " + " | ".join(errors[-4:]))
 
 
-def build_prompt(topic: str) -> str:
-    return f"""You are a master documentary scriptwriter for Indian UPSC & Punjab PCS history videos.
-Create a gripping, second-person ("इमेजिन करो..." style) 7-beat illustrated ink-wash story script for:
+def build_prompt(cfg: dict) -> str:
+    topic = cfg["topic"]
+    style = cfg["style"]
+    fmt = cfg["format"]
+    return f"""You are a master documentary writer for Indian UPSC & Punjab PCS videos.
+Create a fresh, vivid 7-beat video script using this assigned format and visual style:
+
 TOPIC: {topic}
+STORY FORMAT: {fmt['label']} ({fmt['guide']})
+VISUAL ART STYLE: {style['style_name']} — {style['art_prompt']}
 
 Return STRICT JSON matching this exact schema:
 {{
   "topic": "{topic}",
-  "seal_top": "short 4-char stamp e.g. 1857",
-  "seal_bottom": "short 4-char stamp e.g. 1858",
-  "youtube_title": "Catchy SEO title under 85 chars with Hindi+English hook",
-  "youtube_description": "Concise 2-paragraph summary + UPSC Prelims note + hashtags",
+  "seal_top": "short 4-char stamp e.g. 1857 or UPSC",
+  "seal_bottom": "short 4-char stamp e.g. PCS or 2026",
+  "youtube_title": "Catchy SEO title under 85 chars matching the topic & format (no spammy 'Battle' every time)",
+  "youtube_description": "Concise 2-paragraph summary + UPSC/PCS Prelims key takeaway + hashtags",
   "instagram_caption": "Engaging short Reels caption with hashtags",
-  "tags": ["UPSC", "PunjabPCS", "History", "Prelims", "UPSC_PCS_Auto"],
+  "tags": ["UPSC", "PunjabPCS", "Prelims", "UPSC_PCS_Auto"],
   "beats": [
     {{
       "num": "01",
       "label": "Short 2-3 word English chapter title",
-      "date": "SHORT TAG (max 10 chars, e.g. MAY 1857)",
-      "hi_narration": "1 concise dramatic Hindi Devanagari spoken sentence (12-18 words).",
-      "hi_caption": "Ultra-short crisp Hindi Devanagari subtitle (6-10 words).",
+      "date": "SHORT TAG (max 10 chars)",
+      "hi_narration": "1 crisp engaging Hindi Devanagari spoken sentence (11-17 words).",
+      "hi_caption": "Ultra-short crisp Hindi Devanagari subtitle (5-9 words).",
       "mood": "calm | fire | march | storm | barrage | ash | crown",
-      "image_prompt": "One concrete cinematic scene matching the beat. Start with: {STYLE_LOCK}",
-      "kb": [1.0, 1.09, 0.5, 0.5, 0.48, 0.5]
+      "image_prompt": "One concrete cinematic scene matching this beat. Style: {style['art_prompt']}",
+      "kb": [1.0, 1.10, 0.5, 0.5, 0.48, 0.48]
     }}
   ]
 }}
 
 Rules:
-- Exactly 7 beats telling a clear beginning -> rising action -> climax -> aftermath -> legacy story arc.
-- Beat 1 MUST hook the viewer in second person ("इमेजिन करो...").
-- Total spoken Hindi across all 7 beats should be ~85-105 words (~40-50 seconds).
-- Use historically accurate UPSC Prelims facts only; no fabrication.
-- Every image_prompt MUST include zero text/labels/watermarks and keep the locked style verbatim.
+- Exactly 7 beats following the assigned STORY FORMAT ({fmt['label']}).
+- Total spoken Hindi across all 7 beats should be ~80-100 words (~40-48 seconds).
+- Use historically and factually accurate UPSC/PCS Prelims details only.
+- Do NOT write generic 'X vs Y comparison' copy unless the topic itself demands it.
+- Every image_prompt MUST keep the assigned art style and forbid text/labels/watermarks.
 """
 
 
 def main():
-    raw = call_gemini(build_prompt(TOPIC))
+    cfg = pick_run_config(RAW_TOPIC)
+    print(f"[rotate] Run #{cfg['run_number']} | Style: {cfg['style']['style_name']} ({cfg['style']['style_id']}) | Format: {cfg['format']['label']} | Topic: {cfg['topic']}")
+
+    raw = call_gemini(build_prompt(cfg))
     txt = raw.strip()
     if txt.startswith("```"):
         txt = txt.split("\n", 1)[1]
@@ -168,21 +167,25 @@ def main():
     if "beats" not in plan or len(plan["beats"]) < 5:
         raise ValueError("Invalid beats JSON returned by Gemini")
 
-    # Populate ALL legacy key aliases expected by existing upload_youtube.py
-    title = str(plan.get("youtube_title") or plan.get("yt_title") or plan.get("title") or TOPIC)[:95]
-    desc = str(plan.get("youtube_description") or plan.get("yt_description") or plan.get("description") or TOPIC)
+    # Attach style & format metadata for render_fusion.py
+    plan["style"] = cfg["style"]
+    plan["story_format"] = cfg["format"]
+    plan["run_number"] = cfg["run_number"]
+
+    # Populate ALL legacy key aliases expected by upload_youtube.py
+    topic = cfg["topic"]
+    title = str(plan.get("youtube_title") or plan.get("yt_title") or plan.get("title") or topic)[:95]
+    desc = str(plan.get("youtube_description") or plan.get("yt_description") or plan.get("description") or topic)
     ig_cap = str(plan.get("instagram_caption") or plan.get("ig_caption") or plan.get("caption") or f"{title}\n\n#UPSC #PunjabPCS")
-    tags = plan.get("tags") or plan.get("yt_tags") or ["UPSC", "PunjabPCS", "History", "Prelims", "UPSC_PCS_Auto"]
+    tags = plan.get("tags") or ["UPSC", "PunjabPCS", "Prelims", "UPSC_PCS_Auto"]
     full_script = " ".join(b.get("hi_narration", "") for b in plan["beats"]).strip()
 
-    # Title aliases
     plan["title"] = title
     plan["yt_title"] = title
     plan["youtube_title"] = title
     plan["short_title"] = title
     plan["video_title"] = title
 
-    # Description aliases
     plan["description"] = desc
     plan["yt_desc"] = desc
     plan["yt_description"] = desc
@@ -190,17 +193,15 @@ def main():
     plan["desc"] = desc
     plan["summary"] = desc
 
-    # Instagram caption aliases
     plan["caption"] = ig_cap
     plan["ig_caption"] = ig_cap
     plan["instagram_caption"] = ig_cap
     plan["reel_caption"] = ig_cap
 
-    # Tag & script aliases
     plan["tags"] = tags
     plan["yt_tags"] = tags
     plan["hashtags"] = " ".join(t if str(t).startswith("#") else f"#{t}" for t in tags)
-    plan["topic"] = plan.get("topic") or TOPIC
+    plan["topic"] = topic
     plan["hook"] = plan["beats"][0].get("hi_narration", "")
     plan["script"] = full_script
     plan["hi_narration"] = full_script

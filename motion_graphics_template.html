@@ -629,20 +629,15 @@ window.renderFrame = function(t) {
   }
   const b = BEATS[idx];
   const dur = Math.max(0.2, b.end - b.start);
-  const lt = t - b.start;
+  const lt = (idx === 0 && t < 0.65) ? Math.max(t, 0.65) : (t - b.start);
 
   drawAnimatedGrid(t);
   const sceneFn = SCENES[(RUN + idx) % SCENES.length];
   sceneFn(b, idx, lt, dur, t);
   drawChromeAndSubtitles(b, idx, lt, dur, t);
 
-  if (t < 0.45) {
-    ctx.fillStyle = `rgba(0,0,0,${1 - t / 0.45})`;
-    ctx.fillRect(0, 0, W, H);
-  } else if (t > TOTAL_DUR - 0.8) {
-    ctx.fillStyle = `rgba(0,0,0,${clamp01((t - (TOTAL_DUR - 0.8)) / 0.8)})`;
-    ctx.fillRect(0, 0, W, H);
-  }
+  // NO fade-from-black at t=0: frame 0 is the auto-thumbnail on Instagram/YouTube!
+  // Keeping frame 0 full-brightness guarantees a sharp, clickable cover + seamless loop.
 };
 
 window.__READY__ = true;

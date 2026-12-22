@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>T1 Vox Dark Studio</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{overflow:hidden;background:#0C1017}canvas{display:block}</style>
+</head><body><canvas id="c"></canvas><script>
+const CFG = window.__FUSION_CFG__ || { width: 1080, height: 1920, totalDur: 40, runNumber: 1, sealTop: 'UPSC', beats: [] };
+const W = CFG.width, H = CFG.height, P = H > W, TOTAL_DUR = Math.max(1, CFG.totalDur || 40), BEATS = CFG.beats || [], RUN = Number(CFG.runNumber || 1);
+const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function getBeat(t) {
+  let idx = Math.max(0, BEATS.length - 1);
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx] || { num: '01', label: 'UPSC', date: '', hi_caption: '', start: 0, end: TOTAL_DUR };
+  const dur = Math.max(0.2, b.end - b.start);
+  // Pre-warm beat 0 so frame 0 (thumbnail!) is 100% populated & bright!
+  const lt = (idx === 0 && t < 0.7) ? Math.max(t, 0.7) : (t - b.start);
+  return { b, idx, dur, lt, p: clamp01(lt / dur) };
+}
+
+
+window.renderFrame = function(t) {
+  const { b, idx, dur, lt, p } = getBeat(t);
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#0C1017'); g.addColorStop(1, '#162033');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  // Diagonal architectural stripes moving subtly
+  ctx.save(); ctx.strokeStyle = 'rgba(245,183,0,0.06)'; ctx.lineWidth = P ? 28 : 18;
+  const off = (t * 28) % 120;
+  for (let x = -H; x < W + H; x += 120) {
+    ctx.beginPath(); ctx.moveTo(x + off, 0); ctx.lineTo(x + off - H * 0.6, H); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Giant translucent index behind hero
+  ctx.save(); ctx.globalAlpha = 0.08; ctx.fillStyle = '#F5B700';
+  ctx.font = `900 ${P ? 460 : 280}px "Liberation Sans", sans-serif`;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+  ctx.fillText(String(b.num || '01'), W - (P ? 40 : 30), P ? 80 : 20);
+  ctx.restore();
+
+  // Left-aligned Vox kicker + headline
+  const px = P ? 84 : 80;
+  const s = spring(lt / 0.45);
+  ctx.save(); ctx.translate(px, (P ? 220 : 110) + (1 - s) * 30);
+  ctx.fillStyle = '#F5B700'; ctx.fillRect(0, 0, P ? 140 : 90, P ? 10 : 6);
+  ctx.font = `800 ${P ? 28 : 16}px "Liberation Mono", monospace`; ctx.textAlign = 'left';
+  ctx.fillText(`${CFG.sealTop || 'UPSC'} · ${b.date || 'EXPLAINER'}`, 0, P ? 48 : 28);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = `900 ${P ? 84 : 52}px "Liberation Sans", sans-serif`;
+  wrapLines(b.label || '', W - px * 2).slice(0, 3).forEach((ln, i) => ctx.fillText(ln, 0, (P ? 128 : 74) + i * (P ? 94 : 58)));
+  ctx.restore();
+
+  // Animated vertical signal equalizer bars representing narrative energy
+  const barCount = P ? 14 : 18, bw = P ? 44 : 40, gap = P ? 18 : 16;
+  const bx0 = px, baseY = P ? H * 0.67 : H * 0.69;
+  for (let i = 0; i < barCount; i++) {
+    const hVal = (0.28 + 0.68 * Math.abs(Math.sin(t * 2.1 + i * 0.55 + idx))) * (P ? 260 : 130);
+    const active = i <= Math.floor(p * barCount);
+    ctx.fillStyle = active ? '#F5B700' : 'rgba(148,163,184,0.22)';
+    ctx.fillRect(bx0 + i * (bw + gap), baseY - hVal, bw, hVal);
+  }
+
+  // Borderless shadow-backed Hindi subtitle
+  const cap = b.hi_caption || b.hi_narration || '';
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.92)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 4;
+  ctx.font = `700 ${P ? 50 : 28}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+  ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  wrapLines(cap, W - px * 2).slice(0, 3).forEach((ln, i) => ctx.fillText(ln, px, (P ? H - 350 : H - 108) + i * (P ? 68 : 38)));
+  ctx.restore();
+
+  // Bottom progress bar
+  ctx.fillStyle = '#F5B700'; ctx.fillRect(0, H - (P ? 14 : 8), W * clamp01(t / TOTAL_DUR), P ? 14 : 8);
+};
+
+window.__READY__ = true;
+</script></body></html>

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>T2 Newsprint Broadsheet</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{overflow:hidden;background:#F2E9D5}canvas{display:block}</style>
+</head><body><canvas id="c"></canvas><script>
+const CFG = window.__FUSION_CFG__ || { width: 1080, height: 1920, totalDur: 40, runNumber: 1, sealTop: 'UPSC', beats: [] };
+const W = CFG.width, H = CFG.height, P = H > W, TOTAL_DUR = Math.max(1, CFG.totalDur || 40), BEATS = CFG.beats || [], RUN = Number(CFG.runNumber || 1);
+const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function getBeat(t) {
+  let idx = Math.max(0, BEATS.length - 1);
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx] || { num: '01', label: 'UPSC', date: '', hi_caption: '', start: 0, end: TOTAL_DUR };
+  const dur = Math.max(0.2, b.end - b.start);
+  // Pre-warm beat 0 so frame 0 (thumbnail!) is 100% populated & bright!
+  const lt = (idx === 0 && t < 0.7) ? Math.max(t, 0.7) : (t - b.start);
+  return { b, idx, dur, lt, p: clamp01(lt / dur) };
+}
+
+
+window.renderFrame = function(t) {
+  const { b, idx, dur, lt, p } = getBeat(t);
+  ctx.fillStyle = '#F2E9D5'; ctx.fillRect(0, 0, W, H);
+  const m = P ? 56 : 38;
+  ctx.strokeStyle = '#191613'; ctx.lineWidth = P ? 5 : 3;
+  ctx.strokeRect(m, m, W - m * 2, H - m * 2);
+
+  // Classic Masthead
+  ctx.fillStyle = '#191613'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `900 ${P ? 68 : 40}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText('UPSC CHRONICLE', W / 2, m + (P ? 88 : 46));
+  ctx.fillStyle = '#B91C1C';
+  ctx.fillRect(m + 24, m + (P ? 148 : 78), W - (m + 24) * 2, P ? 8 : 5);
+  ctx.fillStyle = '#332C26';
+  ctx.font = `700 ${P ? 24 : 13}px "Liberation Mono", monospace`;
+  ctx.fillText(`EDITION #${RUN}  |  ${b.date || 'HISTORICAL BRIEF'}  |  PAGE ${b.num} OF ${BEATS.length}`, W / 2, m + (P ? 190 : 102));
+  ctx.fillStyle = '#191613';
+  ctx.fillRect(m + 24, m + (P ? 222 : 120), W - (m + 24) * 2, 2);
+
+  // Animated centerpiece horizontal timeline bar inside ink frame
+  const fy = m + (P ? 268 : 146), fh = P ? H * 0.36 : H * 0.42;
+  ctx.fillStyle = '#E5DAC0'; ctx.fillRect(m + 28, fy, W - (m + 28) * 2, fh);
+  ctx.strokeStyle = '#191613'; ctx.lineWidth = P ? 3 : 2;
+  ctx.strokeRect(m + 28, fy, W - (m + 28) * 2, fh);
+
+  const cx = W / 2, cy = fy + fh * 0.50;
+  ctx.save();
+  ctx.fillStyle = '#B91C1C';
+  ctx.font = `900 ${P ? 128 : 76}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText(String(b.date || b.num || '01').slice(0, 10), cx, cy - (P ? 64 : 38));
+  ctx.fillStyle = '#191613';
+  ctx.font = `800 ${P ? 54 : 32}px "Liberation Serif", Georgia, serif`;
+  wrapLines(b.label || '', W - m * 2 - 120).slice(0, 2).forEach((ln, i) => ctx.fillText(ln, cx, cy + (P ? 46 : 28) + i * (P ? 64 : 36)));
+  // Animated underline rule
+  const ruleW = (W - m * 2 - 200) * easeOutExpo(lt / 0.55);
+  ctx.fillStyle = '#B91C1C'; ctx.fillRect(cx - ruleW / 2, fy + fh - (P ? 54 : 28), ruleW, P ? 8 : 5);
+  ctx.restore();
+
+  // Pull-quote Hindi column below (no box!)
+  const cap = b.hi_caption || b.hi_narration || '';
+  ctx.save();
+  ctx.fillStyle = '#B91C1C'; ctx.font = `900 ${P ? 120 : 68}px "Liberation Serif", Georgia, serif`;
+  ctx.textAlign = 'left'; ctx.fillText('“', m + 36, fy + fh + (P ? 110 : 54));
+  ctx.fillStyle = '#191613';
+  ctx.font = `700 ${P ? 48 : 26}px "Noto Sans Devanagari", "Liberation Serif", serif`;
+  ctx.textAlign = 'center';
+  wrapLines(cap, W - m * 2 - 90).slice(0, 4).forEach((ln, i) => ctx.fillText(ln, W / 2, fy + fh + (P ? 220 : 88) + i * (P ? 68 : 38)));
+  ctx.restore();
+
+  // Bottom colophon progress strip
+  const py = H - m - (P ? 24 : 14);
+  ctx.fillStyle = 'rgba(25,22,19,0.16)'; ctx.fillRect(m + 24, py, W - (m + 24) * 2, P ? 10 : 6);
+  ctx.fillStyle = '#B91C1C'; ctx.fillRect(m + 24, py, (W - (m + 24) * 2) * clamp01(t / TOTAL_DUR), P ? 10 : 6);
+};
+
+window.__READY__ = true;
+</script></body></html>

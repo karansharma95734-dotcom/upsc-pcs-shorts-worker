@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>T3 Swiss Poster Split</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{overflow:hidden;background:#FFFFFF}canvas{display:block}</style>
+</head><body><canvas id="c"></canvas><script>
+const CFG = window.__FUSION_CFG__ || { width: 1080, height: 1920, totalDur: 40, runNumber: 1, sealTop: 'UPSC', beats: [] };
+const W = CFG.width, H = CFG.height, P = H > W, TOTAL_DUR = Math.max(1, CFG.totalDur || 40), BEATS = CFG.beats || [], RUN = Number(CFG.runNumber || 1);
+const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function getBeat(t) {
+  let idx = Math.max(0, BEATS.length - 1);
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx] || { num: '01', label: 'UPSC', date: '', hi_caption: '', start: 0, end: TOTAL_DUR };
+  const dur = Math.max(0.2, b.end - b.start);
+  // Pre-warm beat 0 so frame 0 (thumbnail!) is 100% populated & bright!
+  const lt = (idx === 0 && t < 0.7) ? Math.max(t, 0.7) : (t - b.start);
+  return { b, idx, dur, lt, p: clamp01(lt / dur) };
+}
+
+
+const ACCENTS = ['#E11D48', '#059669', '#2563EB', '#EA580C', '#7C3AED'];
+const ACC = ACCENTS[RUN % ACCENTS.length];
+window.renderFrame = function(t) {
+  const { b, idx, dur, lt, p } = getBeat(t);
+  const split = P ? Math.round(H * 0.44) : Math.round(W * 0.42);
+  ctx.fillStyle = '#FAFAFA'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = ACC;
+  if (P) ctx.fillRect(0, 0, W, split); else ctx.fillRect(0, 0, split, H);
+
+  // Bold Swiss type inside colored block
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.font = `900 ${P ? 300 : 210}px "Liberation Sans", sans-serif`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(String(b.num || '01'), P ? 48 : 36, P ? 40 : 32);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${P ? 28 : 15}px "Liberation Mono", monospace`;
+  ctx.fillText(`${CFG.sealTop || 'UPSC'}  //  ${b.date || 'KEY FACT'}`, P ? 64 : 44, P ? 360 : 260);
+  ctx.font = `900 ${P ? 74 : 44}px "Liberation Sans", sans-serif`;
+  wrapLines(b.label || '', (P ? W : split) - 100).slice(0, 3).forEach((ln, i) => {
+    ctx.fillText(ln.toUpperCase(), P ? 64 : 44, (P ? 430 : 310) + i * (P ? 84 : 52));
+  });
+  ctx.restore();
+
+  // Right / Bottom pure white data canvas: animated horizontal bar race
+  const ox = P ? 72 : split + 64;
+  const cw = (P ? W - 144 : W - split - 128);
+  const oy = P ? split + 110 : 120;
+  for (let i = 0; i < 4; i++) {
+    const val = (i === 0 ? 94 : 45 + ((idx * 23 + i * 19) % 45));
+    const bp = easeOutExpo(clamp01((lt - i * 0.08) / 0.65));
+    const y = oy + i * (P ? 105 : 72);
+    ctx.fillStyle = '#111827';
+    ctx.font = `700 ${P ? 28 : 16}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'left';
+    const lbl = (BEATS[(idx + i) % Math.max(1, BEATS.length)]?.label || `Point ${i + 1}`).slice(0, 22);
+    ctx.fillText(lbl, ox, y);
+    ctx.fillStyle = 'rgba(17,24,39,0.08)';
+    ctx.fillRect(ox, y + (P ? 20 : 12), cw * 0.80, P ? 36 : 24);
+    ctx.fillStyle = i === 0 ? ACC : '#111827';
+    ctx.fillRect(ox, y + (P ? 20 : 12), cw * 0.80 * (val / 100) * bp, P ? 36 : 24);
+    ctx.fillStyle = i === 0 ? ACC : '#111827';
+    ctx.font = `800 ${P ? 30 : 18}px "Liberation Mono", monospace`;
+    ctx.fillText(`${Math.round(val * bp)}%`, ox + cw * 0.80 * (val / 100) * bp + 16, y + (P ? 48 : 30));
+  }
+
+  // Crisp left-aligned Hindi caption at bottom of white panel
+  const cap = b.hi_caption || b.hi_narration || '';
+  ctx.save();
+  ctx.fillStyle = '#111827';
+  ctx.font = `700 ${P ? 48 : 26}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  wrapLines(cap, cw).slice(0, 3).forEach((ln, i) => ctx.fillText(ln, ox, (P ? H - 290 : H - 110) + i * (P ? 64 : 36)));
+  ctx.restore();
+};
+
+window.__READY__ = true;
+</script></body></html>

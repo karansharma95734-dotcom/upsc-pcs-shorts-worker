@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>T4 Blueprint CAD HUD</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{overflow:hidden;background:#071A33}canvas{display:block}</style>
+</head><body><canvas id="c"></canvas><script>
+const CFG = window.__FUSION_CFG__ || { width: 1080, height: 1920, totalDur: 40, runNumber: 1, sealTop: 'UPSC', beats: [] };
+const W = CFG.width, H = CFG.height, P = H > W, TOTAL_DUR = Math.max(1, CFG.totalDur || 40), BEATS = CFG.beats || [], RUN = Number(CFG.runNumber || 1);
+const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function getBeat(t) {
+  let idx = Math.max(0, BEATS.length - 1);
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx] || { num: '01', label: 'UPSC', date: '', hi_caption: '', start: 0, end: TOTAL_DUR };
+  const dur = Math.max(0.2, b.end - b.start);
+  // Pre-warm beat 0 so frame 0 (thumbnail!) is 100% populated & bright!
+  const lt = (idx === 0 && t < 0.7) ? Math.max(t, 0.7) : (t - b.start);
+  return { b, idx, dur, lt, p: clamp01(lt / dur) };
+}
+
+
+window.renderFrame = function(t) {
+  const { b, idx, dur, lt, p } = getBeat(t);
+  ctx.fillStyle = '#071A33'; ctx.fillRect(0, 0, W, H);
+  // Crisp cyan blueprint grid
+  ctx.strokeStyle = 'rgba(56,189,248,0.14)'; ctx.lineWidth = 1;
+  const gs = P ? 64 : 48;
+  for (let x = 0; x < W; x += gs) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += gs) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  const m = P ? 44 : 28, cl = P ? 64 : 40;
+  ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = P ? 6 : 4;
+  [[m,m,1,1],[W-m,m,-1,1],[m,H-m,1,-1],[W-m,H-m,-1,-1]].forEach(([x,y,sx,sy]) => {
+    ctx.beginPath(); ctx.moveTo(x, y + sy * cl); ctx.lineTo(x, y); ctx.lineTo(x + sx * cl, y); ctx.stroke();
+  });
+
+  // Top-right engineering legend block
+  const tw = P ? 390 : 250, th = P ? 104 : 64;
+  ctx.fillStyle = 'rgba(7,26,51,0.92)'; ctx.fillRect(W - m - tw, m + 16, tw, th);
+  ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 2; ctx.strokeRect(W - m - tw, m + 16, tw, th);
+  ctx.fillStyle = '#38BDF8'; ctx.font = `700 ${P ? 22 : 12}px "Liberation Mono", monospace`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(`DWG // NODE_${b.num}  [${Math.round(clamp01(t/TOTAL_DUR)*100)}%]`, W - m - tw + 18, m + 16 + th * 0.34);
+  ctx.fillStyle = '#F0F9FF'; ctx.fillText(`DATE: ${b.date || 'UPSC-REF'}`, W - m - tw + 18, m + 16 + th * 0.70);
+
+  // Center rotating wireframe radar rings & pulsing node
+  const cx = W / 2, cy = P ? H * 0.42 : H * 0.45, rr = P ? 260 : 155;
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = 'rgba(56,189,248,0.28)'; ctx.lineWidth = 2;
+  [0.5, 0.78, 1.0].forEach(f => { ctx.beginPath(); ctx.arc(0, 0, rr * f, 0, Math.PI * 2); ctx.stroke(); });
+  ctx.rotate(t * 0.85);
+  ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = P ? 6 : 4;
+  ctx.beginPath(); ctx.arc(0, 0, rr * 0.92, 0, Math.PI * 0.75); ctx.stroke();
+  ctx.strokeStyle = '#FBBF24'; ctx.lineWidth = P ? 5 : 3;
+  ctx.beginPath(); ctx.arc(0, 0, rr * 0.64, Math.PI, Math.PI * 1.65); ctx.stroke();
+  ctx.restore();
+
+  // Headline inside radar
+  ctx.fillStyle = '#FBBF24'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `900 ${P ? 56 : 34}px "Liberation Sans", sans-serif`;
+  wrapLines(b.label || '', P ? 540 : 480).slice(0, 2).forEach((ln, i) => ctx.fillText(ln, cx, cy - 16 + i * (P ? 64 : 38)));
+
+  // Bottom cyan glowing left-edge mono caption panel
+  const ch = P ? 220 : 104, cyBox = H - m - ch - (P ? 90 : 24);
+  ctx.fillStyle = 'rgba(4,16,32,0.92)'; ctx.fillRect(m + 20, cyBox, W - (m + 20) * 2, ch);
+  ctx.fillStyle = '#38BDF8'; ctx.fillRect(m + 20, cyBox, P ? 12 : 7, ch);
+  ctx.fillStyle = '#E0F2FE';
+  ctx.font = `700 ${P ? 44 : 24}px "Noto Sans Devanagari", "Liberation Mono", monospace`;
+  ctx.textAlign = 'center';
+  wrapLines(b.hi_caption || b.hi_narration || '', W - m * 2 - 120).slice(0, 3).forEach((ln, i) => {
+    ctx.fillText(ln, W / 2 + 8, cyBox + ch / 2 + (i - 0.5) * (P ? 54 : 30));
+  });
+};
+
+window.__READY__ = true;
+</script></body></html>

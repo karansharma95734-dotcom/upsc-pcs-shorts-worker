@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>T5 Obsidian Cinema</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{overflow:hidden;background:#0D0B09}canvas{display:block}</style>
+</head><body><canvas id="c"></canvas><script>
+const CFG = window.__FUSION_CFG__ || { width: 1080, height: 1920, totalDur: 40, runNumber: 1, sealTop: 'UPSC', beats: [] };
+const W = CFG.width, H = CFG.height, P = H > W, TOTAL_DUR = Math.max(1, CFG.totalDur || 40), BEATS = CFG.beats || [], RUN = Number(CFG.runNumber || 1);
+const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const spring = t => t <= 0 ? 0 : 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function getBeat(t) {
+  let idx = Math.max(0, BEATS.length - 1);
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx] || { num: '01', label: 'UPSC', date: '', hi_caption: '', start: 0, end: TOTAL_DUR };
+  const dur = Math.max(0.2, b.end - b.start);
+  // Pre-warm beat 0 so frame 0 (thumbnail!) is 100% populated & bright!
+  const lt = (idx === 0 && t < 0.7) ? Math.max(t, 0.7) : (t - b.start);
+  return { b, idx, dur, lt, p: clamp01(lt / dur) };
+}
+
+
+window.renderFrame = function(t) {
+  const { b, idx, dur, lt, p } = getBeat(t);
+  const bg = ctx.createRadialGradient(W / 2, H * 0.46, 30, W / 2, H * 0.46, Math.max(W, H) * 0.65);
+  bg.addColorStop(0, '#2A2013'); bg.addColorStop(0.55, '#120E0A'); bg.addColorStop(1, '#070605');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+  // Subtle floating warm golden dust embers
+  for (let i = 0; i < 36; i++) {
+    const px = ((i * 197 + t * (16 + (i % 5) * 8)) % W);
+    const py = ((i * 313 - t * (12 + (i % 4) * 7)) % H + H) % H;
+    ctx.fillStyle = `rgba(232,184,75,${0.18 + 0.16 * Math.sin(t * 2 + i)})`;
+    ctx.beginPath(); ctx.arc(px, py, (P ? 3 : 2) + (i % 3) * 1.6, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Widescreen cinema black mattes
+  const bh = P ? Math.round(H * 0.22) : Math.round(H * 0.11);
+  ctx.fillStyle = '#050403';
+  ctx.fillRect(0, 0, W, bh); ctx.fillRect(0, H - bh, W, bh);
+  ctx.fillStyle = '#E8B84B';
+  ctx.fillRect(0, bh - 2, W * clamp01(t / TOTAL_DUR), 2);
+
+  // Centered monumental gold serif title inside cinema window
+  const s = spring(lt / 0.55);
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(0.92 + 0.08 * s, 0.92 + 0.08 * s);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#E8B84B';
+  ctx.font = `700 ${P ? 30 : 16}px "Liberation Mono", monospace`;
+  ctx.fillText(`— ${b.date || CFG.sealTop || 'CHRONICLE'} —`, 0, P ? -140 : -80);
+  ctx.fillStyle = '#FBF4E4';
+  ctx.font = `800 ${P ? 84 : 52}px "Liberation Serif", Georgia, serif`;
+  wrapLines(b.label || '', W - 160).slice(0, 2).forEach((ln, i) => ctx.fillText(ln, 0, (P ? -20 : -8) + i * (P ? 96 : 60)));
+  // Animated golden light ray underline
+  const lw = Math.min(W - 220, 560) * easeOutExpo(lt / 0.65);
+  ctx.fillStyle = '#E8B84B'; ctx.fillRect(-lw / 2, P ? 160 : 96, lw, P ? 5 : 3);
+  ctx.restore();
+
+  // Clean minimal Hindi subtitle inside bottom black matte
+  ctx.save();
+  ctx.fillStyle = '#F7EFE0';
+  ctx.font = `600 ${P ? 46 : 24}px "Noto Sans Devanagari", "Liberation Serif", serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  wrapLines(b.hi_caption || b.hi_narration || '', W - 120).slice(0, 3).forEach((ln, i) => {
+    ctx.fillText(ln, W / 2, H - bh * 0.52 + (i - 0.35) * (P ? 62 : 32));
+  });
+  ctx.restore();
+};
+
+window.__READY__ = true;
+</script></body></html>

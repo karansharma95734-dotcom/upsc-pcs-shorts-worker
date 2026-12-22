@@ -190,6 +190,7 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
         "width": width,
         "height": height,
         "totalDur": total_dur,
+        "runNumber": int(plan.get("run_number", 1)),
         "sealTop": plan.get("seal_top", "UPSC"),
         "sealBottom": plan.get("seal_bottom", "PCS"),
         "style": plan.get("style", {}),
@@ -206,6 +207,8 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
         page = await browser.new_page(viewport={"width": width, "height": height})
         await page.goto(f"file://{os.path.abspath(run_html)}")
         await page.wait_for_function("window.__IMAGES_READY__ === true", timeout=30000)
+        loaded_cnt = await page.evaluate("window.__IMGS_LOADED__ || 0")
+        print(f"[browser] {tag}: loaded {loaded_cnt}/{len(img_urls)} inline plate images")
         await page.evaluate("document.fonts.ready")
         await page.wait_for_timeout(200)
 
@@ -365,7 +368,13 @@ async def main():
     for i, b in enumerate(beats):
         img_p = os.path.join(TMP_DIR, f"plate_{i}.png")
         ok = generate_plate_image(b["image_prompt"], img_p, w_img, h_img, seed=run_seed + i * 31)
-        img_urls.append(f"file://{os.path.abspath(img_p)}" if ok else "")
+        if ok and os.path.exists(img_p):
+            with open(img_p, "rb") as imf:
+                raw_im = imf.read()
+            mime = "image/jpeg" if raw_im[:2] == b"\xff\xd8" else "image/png"
+            img_urls.append(f"data:{mime};base64,{base64.b64encode(raw_im).decode('ascii')}")
+        else:
+            img_urls.append("")
 
     if OUTPUT_FORMAT in ("16x9", "both"):
         await render_format("16x9", 1280, 720, plan, beats, img_urls, total_dur, mixed_wav)

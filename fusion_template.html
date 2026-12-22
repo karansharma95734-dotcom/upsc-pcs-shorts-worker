@@ -58,6 +58,7 @@ window.__IMAGES_READY__ = false;
     img.onerror = () => res();
     img.src = src;
   })));
+  window.__IMGS_LOADED__ = IMGS.filter(Boolean).length;
   window.__IMAGES_READY__ = true;
   if (BEATS.length) window.renderFrame(0.8);
 })();
@@ -338,18 +339,19 @@ function drawCaptionText(text, cx, cy, maxW, font, lineH, color, strokeColor, sh
   ctx.restore();
 }
 
-function drawContainedPlate(img, x, y, w, h, zoom) {
+function drawContainedPlate(img, x, y, w, h, zoom, mood, lt, t, idx) {
   if (img && img.complete && img.naturalWidth > 0) {
     const sc = Math.max(w / img.naturalWidth, h / img.naturalHeight) * (zoom || 1.04);
     const dw = img.naturalWidth * sc;
     const dh = img.naturalHeight * sc;
     ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
   } else {
-    const g = ctx.createLinearGradient(x, y, x + w, y + h);
-    g.addColorStop(0, PAL.bg || '#1e1b18');
-    g.addColorStop(1, '#0d0c0b');
-    ctx.fillStyle = g;
-    ctx.fillRect(x, y, w, h);
+    // Render rich procedural artwork inside the frame (never a blank dark box!)
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(w / W, h / H);
+    drawProceduralBackground(mood || 'calm', lt || 0, t || 0, idx || 0);
+    ctx.restore();
   }
 }
 
@@ -488,7 +490,7 @@ function drawHUD(beat, beatIdx, lt, t) {
     const pad = P ? 28 : 18, botPad = P ? 120 : 62;
     ctx.save();
     ctx.beginPath(); ctx.rect(-cardW / 2 + pad, -cardH / 2 + pad, cardW - pad * 2, cardH - pad - botPad); ctx.clip();
-    drawContainedPlate(img, -cardW / 2 + pad, -cardH / 2 + pad, cardW - pad * 2, cardH - pad - botPad, 1.03 + 0.05 * beatProg);
+    drawContainedPlate(img, -cardW / 2 + pad, -cardH / 2 + pad, cardW - pad * 2, cardH - pad - botPad, 1.03 + 0.05 * beatProg, beat.mood, lt, t, beatIdx);
     ctx.restore();
     ctx.fillStyle = 'rgba(226, 210, 174, 0.72)';
     ctx.fillRect(P ? -64 : -46, -cardH / 2 - (P ? 22 : 12), P ? 128 : 92, P ? 42 : 24);
@@ -589,7 +591,7 @@ function drawHUD(beat, beatIdx, lt, t) {
     const px = m + (P ? 28 : 22), py = m + (P ? 230 : 122), pw = W - (m + (P ? 28 : 22)) * 2, ph = P ? Math.round(H * 0.44) : Math.round(H * 0.50);
     ctx.save();
     ctx.beginPath(); ctx.rect(px, py, pw, ph); ctx.clip();
-    drawContainedPlate(img, px, py, pw, ph, 1.03 + 0.05 * beatProg);
+    drawContainedPlate(img, px, py, pw, ph, 1.03 + 0.05 * beatProg, beat.mood, lt, t, beatIdx);
     ctx.restore();
     ctx.strokeStyle = '#1B1815'; ctx.lineWidth = P ? 4 : 2;
     ctx.strokeRect(px, py, pw, ph);
@@ -673,7 +675,7 @@ function drawHUD(beat, beatIdx, lt, t) {
     const rad = P ? Math.round(W * 0.41) : Math.round(H * 0.34);
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.clip();
-    drawContainedPlate(img, cx - rad, cy - rad, rad * 2, rad * 2, 1.05 + 0.06 * beatProg);
+    drawContainedPlate(img, cx - rad, cy - rad, rad * 2, rad * 2, 1.05 + 0.06 * beatProg, beat.mood, lt, t, beatIdx);
     ctx.restore();
     // Outer ring + progress arc
     ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = P ? 6 : 4;
@@ -732,7 +734,7 @@ function drawHUD(beat, beatIdx, lt, t) {
     const px = P ? 80 : W - pw - 56, py = P ? 120 : (H - ph) / 2;
     ctx.save();
     ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.clip();
-    drawContainedPlate(img, px, py, pw, ph, 1.04 + 0.04 * beatProg);
+    drawContainedPlate(img, px, py, pw, ph, 1.04 + 0.04 * beatProg, beat.mood, lt, t, beatIdx);
     ctx.restore();
     ctx.strokeStyle = PAL.accent; ctx.lineWidth = P ? 4 : 3;
     ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 16); ctx.stroke();

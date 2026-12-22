@@ -1,15 +1,13 @@
-"""render_fusion.py — Reusable 5-Skill Fusion video renderer for GitHub Actions.
+"""render_fusion.py — Cinematic 5-Skill Fusion video renderer for GitHub Actions.
 
-Reads out/beats.json, generates:
-1. Per-beat Hindi narration (edge-tts hi-IN-MadhurNeural), auto-syncing beat timing
-2. Per-beat hand-drawn comic/ink plates via Gemini Imagen API (with graceful fallback
-   to procedural atmospheric ink-wash canvas plates if image generation fails)
-3. Motivated micro-SFX stereo audio bed (drone, whip-wipe whooshes, march hooves,
-   barrage cannon boom, closing bronze temple bell)
-4. Deterministic frame-by-frame MP4 renders via Playwright Chromium + FFmpeg:
-   - out/explainer_16x9.mp4 (1280x720)
-   - out/explainer_9x16.mp4 (1080x1920)
-Controlled by OUTPUT_FORMAT env var: '9x16' | '16x9' | 'both' (default: '9x16').
+3-Tier Image Generation Chain (NEVER renders a blank screen):
+  1. Gemini native image generation (gemini-2.5-flash-image / gemini-2.0-flash-exp-image-generation)
+  2. Free zero-key Pollinations.ai ink-wash comic artwork (works on GH Actions runners)
+  3. Built-in procedural sumi-e Canvas illustration scenes (sun/moon, Ensō rings,
+     layered ink mountains, temple/fort domes, drifting mist, rain/embers/ash)
+
+Also generates edge-tts Hindi narration, motivated micro-SFX bed, and renders
+out/explainer_9x16.mp4 (1080x1920) and/or out/explainer_16x9.mp4 (1280x720).
 """
 import asyncio
 import base64
@@ -19,6 +17,7 @@ import os
 import random
 import struct
 import subprocess
+import urllib.parse
 import urllib.request
 import wave
 
@@ -46,32 +45,71 @@ def probe_dur(path: str) -> float:
     ]).decode().strip())
 
 
-def generate_plate_image(prompt: str, out_path: str, aspect: str = "16:9") -> bool:
-    """Call Gemini image generation endpoint; returns False on any quota/API error."""
+def try_gemini_image(prompt: str, out_path: str) -> bool:
     if not API_KEY:
         return False
+    models = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]
+    for model in models:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={API_KEY}"
+        )
+        payload = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=payload,
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            parts = data["candidates"][0]["content"]["parts"]
+            for p in parts:
+                inline = p.get("inlineData") or p.get("inline_data")
+                if inline and inline.get("data"):
+                    raw = base64.b64decode(inline["data"])
+                    if len(raw) > 8000:
+                        with open(out_path, "wb") as f:
+                            f.write(raw)
+                        print(f"[img] OK via {model} ({len(raw)} bytes)")
+                        return True
+        except Exception as e:
+            print(f"[img] {model} skipped: {e}")
+    return False
+
+
+def try_pollinations_image(prompt: str, out_path: str, width: int, height: int, seed: int) -> bool:
+    enc = urllib.parse.quote(prompt[:420], safe="")
     url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"imagen-3.0-generate-002:predict?key={API_KEY}"
+        f"https://image.pollinations.ai/prompt/{enc}"
+        f"?width={width}&height={height}&nologo=true&enhance=false&seed={seed}"
     )
-    payload = json.dumps({
-        "instances": [{"prompt": prompt}],
-        "parameters": {"sampleCount": 1, "aspectRatio": aspect},
-    }).encode("utf-8")
     req = urllib.request.Request(
-        url, data=payload,
-        headers={"Content-Type": "application/json"}, method="POST",
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        b64 = data["predictions"][0]["bytesBase64Encoded"]
-        with open(out_path, "wb") as f:
-            f.write(base64.b64decode(b64))
-        return True
+        with urllib.request.urlopen(req, timeout=55) as resp:
+            raw = resp.read()
+        if len(raw) > 10000:
+            with open(out_path, "wb") as f:
+                f.write(raw)
+            print(f"[img] OK via pollinations.ai ({len(raw)} bytes)")
+            return True
     except Exception as e:
-        print(f"[warn] Image gen skipped ({e}); using procedural ink-wash plate.")
-        return False
+        print(f"[img] pollinations skipped: {e}")
+    return False
+
+
+def generate_plate_image(prompt: str, out_path: str, width: int, height: int, seed: int) -> bool:
+    if try_gemini_image(prompt, out_path):
+        return True
+    if try_pollinations_image(prompt, out_path, width, height, seed):
+        return True
+    print(f"[img] Using built-in procedural sumi-e Canvas illustration for seed={seed}")
+    return False
 
 
 def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
@@ -80,7 +118,6 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
     right = [0.0] * n
     rng = random.Random(18575)
 
-    # Warm drone underneath narration
     for i in range(n):
         t = i / sr
         env = min(1.0, t / 1.8, max(0.0, (total_dur - t) / 2.2))
@@ -94,7 +131,6 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
         dur_b = b["end"] - b["start"]
         mood = b.get("mood", "calm")
 
-        # Paper/ink whip-wipe whoosh on chapter transitions
         if idx > 0:
             st = int(st_s * sr)
             ln = int(0.42 * sr)
@@ -109,7 +145,6 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                 left[k] += s * (0.7 if idx % 2 else 1.0)
                 right[k] += s * (1.0 if idx % 2 else 0.7)
 
-        # Distant hoof-beat pulse for march scenes
         if mood == "march":
             steps = max(2, int(dur_b / 0.55))
             for m in range(steps):
@@ -127,7 +162,6 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                         left[k] += s
                         right[k] += s
 
-        # Synced cannon boom for barrage scene
         if mood == "barrage":
             st = int((st_s + dur_b * 0.32) * sr)
             ln = int(1.6 * sr)
@@ -143,7 +177,6 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, sr: int = SR):
                 left[k] += boom + crack
                 right[k] += boom + crack
 
-        # Closing bronze temple bell on final beat
         if idx == len(beats) - 1:
             st = int((st_s + 0.15) * sr)
             ln = int(min(5.5, dur_b) * sr)
@@ -201,6 +234,7 @@ async def render_format(tag: str, width: int, height: int, plan: dict, beats: li
         await page.goto(f"file://{os.path.abspath(run_html)}")
         await page.wait_for_function("window.__IMAGES_READY__ === true", timeout=30000)
         await page.evaluate("document.fonts.ready")
+        await page.wait_for_timeout(200)
 
         total_frames = int(round(FPS * total_dur))
         ff = subprocess.Popen([
@@ -268,12 +302,12 @@ async def main():
         "-map", "[out]", "-ac", "2", mixed_wav,
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    # Generate illustrated plates once per beat
-    img_aspect = "9:16" if OUTPUT_FORMAT == "9x16" else "16:9"
+    # 3-tier plate generation
+    w_img, h_img = (720, 1280) if OUTPUT_FORMAT == "9x16" else (1280, 720)
     img_urls = []
     for i, b in enumerate(beats):
         img_p = os.path.join(TMP_DIR, f"plate_{i}.png")
-        ok = generate_plate_image(b["image_prompt"], img_p, aspect=img_aspect)
+        ok = generate_plate_image(b["image_prompt"], img_p, w_img, h_img, seed=1857 + i * 31)
         img_urls.append(f"file://{os.path.abspath(img_p)}" if ok else "")
 
     if OUTPUT_FORMAT in ("16x9", "both"):

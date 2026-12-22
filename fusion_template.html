@@ -2,22 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>UPSC/PCS 5-Skill Fusion Story Template</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@500;700&display=swap" rel="stylesheet">
+<title>UPSC/PCS Cinematic 5-Skill Fusion Template</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { overflow: hidden; background: #161412; }
+  html, body { overflow: hidden; background: #141210; }
   canvas { display: block; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <script>
-// Dynamic runtime payload injected by render_fusion.py
 const CFG = window.__FUSION_CFG__ || {
-  width: 1280,
-  height: 720,
+  width: 1080,
+  height: 1920,
   totalDur: 45.0,
   sealTop: 'UPSC',
   sealBottom: 'PCS',
@@ -27,9 +24,9 @@ const CFG = window.__FUSION_CFG__ || {
 
 const W = CFG.width;
 const H = CFG.height;
-const IS_PORTRAIT = H > W;
-const TOTAL_DUR = CFG.totalDur;
-const BEATS = CFG.beats;
+const P = H > W; // portrait 9:16 flag
+const TOTAL_DUR = Math.max(1.0, CFG.totalDur || 45.0);
+const BEATS = CFG.beats || [];
 
 const canvas = document.getElementById('c');
 canvas.width = W;
@@ -38,26 +35,24 @@ canvas.style.width = W + 'px';
 canvas.style.height = H + 'px';
 const ctx = canvas.getContext('2d');
 
-const IMGS = [];
+// Preload beat images safely (never hangs)
+const IMGS = new Array((CFG.imgUrls || []).length).fill(null);
 window.__IMAGES_READY__ = false;
 
-if (CFG.imgUrls && CFG.imgUrls.length) {
-  Promise.all(CFG.imgUrls.map(src => new Promise((res) => {
-    if (!src) return res(null);
+(async function preload() {
+  const urls = CFG.imgUrls || [];
+  await Promise.all(urls.map((src, i) => new Promise(res => {
+    if (!src) return res();
     const img = new Image();
-    img.onload = () => res(img);
-    img.onerror = () => res(null);
+    img.onload = () => { IMGS[i] = img; res(); };
+    img.onerror = () => res();
     img.src = src;
-  }))).then(list => {
-    list.forEach(i => IMGS.push(i));
-    window.__IMAGES_READY__ = true;
-    window.renderFrame(0.5);
-  });
-} else {
+  })));
   window.__IMAGES_READY__ = true;
-}
+  if (BEATS.length) window.renderFrame(0.8);
+})();
 
-// Deterministic PRNG (Motion Canvas rule: zero Math.random())
+// Deterministic PRNG (zero Math.random())
 function mulberry32(a) {
   return function() {
     let t = a += 0x6D2B79F5;
@@ -72,50 +67,132 @@ const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
 const easeInOutCubic = x => { x = clamp01(x); return x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3)/2; };
 function springSettle(t) {
   if (t <= 0) return 0;
-  return 1 - Math.exp(-9.5 * t) * Math.cos(11.0 * t);
+  return 1 - Math.exp(-9.0 * t) * Math.cos(10.5 * t);
 }
+
+// Static aged washi grain texture
+const grainCanvas = document.createElement('canvas');
+grainCanvas.width = 512;
+grainCanvas.height = 512;
+(function makeGrain() {
+  const g = grainCanvas.getContext('2d');
+  const rng = mulberry32(1857);
+  for (let i = 0; i < 3200; i++) {
+    const x = rng() * 512, y = rng() * 512, l = 2 + rng() * 14, a = rng() * Math.PI * 2;
+    g.strokeStyle = rng() > 0.5 ? 'rgba(255,248,232,0.06)' : 'rgba(20,16,12,0.07)';
+    g.lineWidth = 0.8;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a)*l, y + Math.sin(a)*l); g.stroke();
+  }
+})();
 
 const particles = (() => {
   const rng = mulberry32(185799);
-  return Array.from({length: 55}, () => ({
-    x: rng(), y: rng(), r: 1.1 + rng() * 2.4, sp: 0.03 + rng() * 0.08, ph: rng() * 6.28
+  return Array.from({length: 75}, () => ({
+    x: rng(), y: rng(), r: 1.4 + rng() * 3.2, sp: 0.04 + rng() * 0.11, ph: rng() * 6.28
   }));
 })();
 
-function drawFallbackPlate(mood, t) {
-  const palettes = {
-    calm: ['#26282E', '#57524A', '#CFC3AE'],
-    fire: ['#2B1B18', '#7A3324', '#D9A773'],
-    march: ['#B88E68', '#DFCAA8', '#EFE7D6'],
-    storm: ['#23262C', '#484D52', '#8F8B82'],
-    barrage: ['#1D1B19', '#4A362B', '#9E7B60'],
-    ash: ['#7E7A72', '#B5AFA2', '#DED6C6'],
-    crown: ['#2B2F38', '#786D62', '#D8CBB8'],
+function drawEnso(cx, cy, R, progress, color) {
+  if (progress <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = P ? 22 : 14;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, -Math.PI * 0.65, -Math.PI * 0.65 + Math.PI * 1.88 * clamp01(progress));
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawMountains(yBase, amp, freq, phase, color, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let x = 0; x <= W; x += 28) {
+    const h = Math.sin(x * freq + phase) * amp
+            + Math.sin(x * freq * 2.1 + phase * 1.3) * (amp * 0.45)
+            + Math.cos(x * freq * 0.5 - phase) * (amp * 0.25);
+    ctx.lineTo(x, yBase - h);
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// Rich illustrated procedural sumi-e scene when no image file loaded
+function drawProceduralScene(mood, lt, t, idx) {
+  const pals = {
+    calm:    { top: '#1E222B', mid: '#4D4B45', bot: '#CFC2AA', sun: '#F2E8D5', accent: '#C93C2B' },
+    fire:    { top: '#241412', mid: '#782F1F', bot: '#E0A365', sun: '#FFD07A', accent: '#F25A38' },
+    march:   { top: '#8E6B4F', mid: '#D4B48C', bot: '#F0E4CE', sun: '#D95A3A', accent: '#B83424' },
+    storm:   { top: '#1A1E24', mid: '#3F454D', bot: '#8A877F', sun: '#C9C4B8', accent: '#D13B2E' },
+    barrage: { top: '#161413', mid: '#422E24', bot: '#9E7352', sun: '#F59A42', accent: '#E84A27' },
+    ash:     { top: '#5D5B56', mid: '#A39E92', bot: '#DED6C6', sun: '#ECE5D8', accent: '#9E2E26' },
+    crown:   { top: '#1E222C', mid: '#5D5852', bot: '#D2C2AE', sun: '#C44536', accent: '#D4A85A' },
   };
-  const pal = palettes[mood] || palettes.calm;
+  const pal = pals[mood] || pals.calm;
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, pal[0]);
-  g.addColorStop(0.55, pal[1]);
-  g.addColorStop(1, pal[2]);
+  g.addColorStop(0, pal.top);
+  g.addColorStop(0.54, pal.mid);
+  g.addColorStop(1, pal.bot);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
-  // Subtle drifting mist silhouette
+
+  // Glowing sun/moon disc + Ensō brushstroke
+  const sx = W * 0.5 + Math.sin(t * 0.15 + idx) * (W * 0.08);
+  const sy = H * (P ? 0.34 : 0.38);
+  const sr = (P ? 170 : 120);
+  const rg = ctx.createRadialGradient(sx, sy, sr * 0.15, sx, sy, sr * 2.1);
+  rg.addColorStop(0, pal.sun);
+  rg.addColorStop(0.42, pal.sun + '55');
+  rg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = rg;
+  ctx.beginPath(); ctx.arc(sx, sy, sr * 2.1, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = pal.sun;
+  ctx.beginPath(); ctx.arc(sx, sy, sr * 0.72, 0, Math.PI * 2); ctx.fill();
+
+  drawEnso(sx, sy, sr * 1.15, easeOutCubic(lt / 1.4), 'rgba(20,17,15,0.28)');
+
+  // Layered ink mountain ridges
+  const scroll = t * 14 + idx * 1.7;
+  drawMountains(H * 0.62, P ? 90 : 65, 0.004, scroll * 0.02, 'rgba(28,26,24,0.42)', 0.9);
+  drawMountains(H * 0.70, P ? 75 : 50, 0.0055, -scroll * 0.03 + 2.0, 'rgba(22,20,18,0.68)', 0.95);
+  drawMountains(H * 0.78, P ? 48 : 34, 0.007, scroll * 0.04 + 4.1, '#151311', 1.0);
+
+  // Subtle architectural temple/fort dome silhouette
+  const fx = W * 0.5;
+  const fy = H * 0.70;
+  ctx.save();
+  ctx.fillStyle = '#1C1917';
+  const fw = P ? 360 : 280;
+  ctx.fillRect(fx - fw/2, fy - 42, fw, 90);
+  ctx.beginPath(); ctx.arc(fx, fy - 42, P ? 56 : 40, Math.PI, 0); ctx.fill();
+  ctx.fillRect(fx - fw*0.36 - 10, fy - 110, 20, 110);
+  ctx.fillRect(fx + fw*0.36 - 10, fy - 110, 20, 110);
+  ctx.beginPath(); ctx.arc(fx - fw*0.36, fy - 110, 13, Math.PI, 0); ctx.fill();
+  ctx.beginPath(); ctx.arc(fx + fw*0.36, fy - 110, 13, Math.PI, 0); ctx.fill();
+  ctx.restore();
+
+  // Drifting mist bands
   for (let i = 0; i < 4; i++) {
-    const cx = ((t * (16 + i * 6) + i * 280) % (W + 400)) - 200;
-    const cy = H * 0.56 + Math.sin(t * 0.4 + i) * 32;
-    const rg = ctx.createRadialGradient(cx, cy, 10, cx, cy, W * 0.25);
-    rg.addColorStop(0, 'rgba(20,18,16,0.22)');
-    rg.addColorStop(1, 'rgba(20,18,16,0)');
-    ctx.fillStyle = rg;
-    ctx.beginPath(); ctx.ellipse(cx, cy, W * 0.25, H * 0.08, 0, 0, Math.PI * 2); ctx.fill();
+    const mx = ((t * (22 + i * 9) + i * 320) % (W + 480)) - 240;
+    const my = H * (0.56 + i * 0.06) + Math.sin(t * 0.5 + i) * 20;
+    const mg = ctx.createRadialGradient(mx, my, 12, mx, my, W * 0.34);
+    mg.addColorStop(0, 'rgba(240,232,216,0.22)');
+    mg.addColorStop(1, 'rgba(240,232,216,0)');
+    ctx.fillStyle = mg;
+    ctx.beginPath(); ctx.ellipse(mx, my, W * 0.34, H * 0.06, 0, 0, Math.PI * 2); ctx.fill();
   }
 }
 
-function drawImageKB(img, mood, t, z, fx, fy, alpha = 1, dx = 0, dy = 0) {
+function drawImageKB(img, mood, lt, t, idx, z, fx, fy, alpha = 1, dx = 0, dy = 0) {
   ctx.save();
   ctx.globalAlpha = alpha;
-  if (!img) {
-    drawFallbackPlate(mood, t);
+  if (!img || !img.width) {
+    drawProceduralScene(mood, lt, t, idx);
     ctx.restore();
     return;
   }
@@ -135,77 +212,44 @@ function drawImageKB(img, mood, t, z, fx, fy, alpha = 1, dx = 0, dy = 0) {
   ctx.restore();
 }
 
-function drawOpuscarFrame() {
-  const vg = ctx.createRadialGradient(W/2, H/2, Math.min(W, H) * 0.36, W/2, H/2, Math.max(W, H) * 0.65);
-  vg.addColorStop(0, 'rgba(0,0,0,0)');
-  vg.addColorStop(1, 'rgba(18,15,12,0.36)');
-  ctx.fillStyle = vg;
-  ctx.fillRect(0, 0, W, H);
-
-  const m = IS_PORTRAIT ? 34 : 24;
+function drawAtmosphere(mood, t) {
   ctx.save();
-  ctx.strokeStyle = 'rgba(234,226,211,0.34)';
-  ctx.lineWidth = IS_PORTRAIT ? 2 : 1.25;
-  ctx.strokeRect(m, m, W - m * 2, H - m * 2);
-  ctx.strokeStyle = 'rgba(202,168,108,0.22)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(m + 8, m + 8, W - (m + 8) * 2, H - (m + 8) * 2);
-  ctx.restore();
-
-  // Vermilion Hanko seal (top-right)
-  const s = IS_PORTRAIT ? 74 : 46;
-  ctx.save();
-  ctx.translate(W - m - s * 0.9, m + s * 0.95);
-  ctx.rotate(-0.035);
-  ctx.fillStyle = 'rgba(166,43,34,0.94)';
-  ctx.fillRect(-s/2, -s/2, s, s);
-  ctx.strokeStyle = '#EFE6D5';
-  ctx.lineWidth = IS_PORTRAIT ? 2.2 : 1.4;
-  ctx.strokeRect(-s/2 + 4, -s/2 + 4, s - 8, s - 8);
-  ctx.fillStyle = '#EFE6D5';
-  ctx.font = `700 ${Math.round(s * 0.28)}px Georgia, serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(CFG.sealTop || 'UPSC', 0, -s * 0.14);
-  ctx.font = `600 ${Math.round(s * 0.22)}px Georgia, serif`;
-  ctx.fillText(CFG.sealBottom || 'PCS', 0, s * 0.18);
-  ctx.restore();
-}
-
-function drawTimelineRail(t, beatIdx) {
-  const railX = IS_PORTRAIT ? 68 : 52;
-  const topY = IS_PORTRAIT ? 240 : 132;
-  const botY = IS_PORTRAIT ? H - 360 : 560;
-  const railH = botY - topY;
-  const prog = clamp01(t / TOTAL_DUR);
-
-  ctx.save();
-  ctx.strokeStyle = 'rgba(234,226,211,0.28)';
-  ctx.lineWidth = IS_PORTRAIT ? 3 : 2;
-  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, botY); ctx.stroke();
-
-  ctx.strokeStyle = '#C93C2B';
-  ctx.lineWidth = IS_PORTRAIT ? 4 : 2.6;
-  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, topY + railH * prog); ctx.stroke();
-
-  BEATS.forEach((b, i) => {
-    const ny = topY + (b.start / TOTAL_DUR) * railH;
-    const active = i === beatIdx;
-    const passed = i < beatIdx;
-    ctx.fillStyle = active ? '#E85D45' : (passed ? '#EAE2D3' : 'rgba(234,226,211,0.38)');
-    ctx.beginPath();
-    ctx.arc(railX, ny, active ? (IS_PORTRAIT ? 8 : 5.2) : (IS_PORTRAIT ? 4.5 : 3), 0, Math.PI * 2);
-    ctx.fill();
-  });
-
-  const curY = topY + railH * prog;
-  ctx.fillStyle = '#F3ECE0';
-  ctx.fillRect(railX - (IS_PORTRAIT ? 11 : 7), curY - 1.5, IS_PORTRAIT ? 22 : 14, 3);
+  const isFire = mood === 'fire' || mood === 'barrage';
+  const isStorm = mood === 'storm';
+  const isAsh = mood === 'ash';
+  if (isStorm) {
+    ctx.strokeStyle = 'rgba(235,230,220,0.28)';
+    ctx.lineWidth = P ? 2.2 : 1.5;
+    particles.forEach(p => {
+      const rx = ((p.x * W - t * p.sp * 1900) % W + W) % W;
+      const ry = ((p.y * H + t * p.sp * 5600) % H);
+      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 14, ry + 36); ctx.stroke();
+    });
+  } else {
+    particles.forEach(p => {
+      if (isFire) {
+        const px = ((p.x * W + t * 58 + Math.sin(t * 2 + p.ph) * 28) % W);
+        const py = ((p.y * H - t * (72 + p.sp * 280)) % H + H) % H;
+        ctx.fillStyle = `rgba(255,112,48,${0.42 + 0.45 * Math.sin(t * 6 + p.ph)})`;
+        ctx.beginPath(); ctx.arc(px, py, p.r * (P ? 1.5 : 1.0), 0, Math.PI * 2); ctx.fill();
+      } else if (isAsh) {
+        const px = ((p.x * W + Math.sin(t * 0.9 + p.ph) * 38) % W + W) % W;
+        const py = ((p.y * H + t * (34 + p.sp * 130)) % H);
+        ctx.fillStyle = 'rgba(244,240,232,0.58)';
+        ctx.beginPath(); ctx.arc(px, py, p.r * (P ? 1.3 : 0.95), 0, Math.PI * 2); ctx.fill();
+      } else {
+        const px = ((p.x * W + t * 18) % W);
+        const py = ((p.y * H + Math.sin(t * 0.7 + p.ph) * 18) % H);
+        ctx.fillStyle = 'rgba(248,238,216,0.22)';
+        ctx.beginPath(); ctx.arc(px, py, p.r * 0.85, 0, Math.PI * 2); ctx.fill();
+      }
+    });
+  }
   ctx.restore();
 }
 
 function wrapLines(text, maxWidth) {
-  const words = (text || '').split(/\s+/);
+  const words = (text || '').trim().split(/\s+/);
   const lines = [];
   let line = '';
   for (const w of words) {
@@ -218,100 +262,146 @@ function wrapLines(text, maxWidth) {
     }
   }
   if (line) lines.push(line);
-  return lines.slice(0, 2);
+  return lines.slice(0, 3);
 }
 
-function drawEditorialHUD(beat, lt, t) {
-  const enter = springSettle(lt / 0.55);
-  const exit = clamp01((beat.end - t) / 0.35);
-  const alpha = clamp01(Math.min(enter * 1.2, exit));
-  const leftPad = IS_PORTRAIT ? 96 : 74;
-
-  // Top-left archive metadata tag
+function drawFrameAndHUD(beat, beatIdx, lt, t) {
+  // Subtle grain overlay
   ctx.save();
-  ctx.globalAlpha = 0.88;
-  const tagH = IS_PORTRAIT ? 42 : 26;
-  const tagW = IS_PORTRAIT ? 410 : 250;
-  const tagY = IS_PORTRAIT ? 72 : 42;
-  ctx.fillStyle = 'rgba(20,18,16,0.62)';
-  ctx.fillRect(leftPad, tagY, tagW, tagH);
-  ctx.fillStyle = '#E85D45';
-  ctx.fillRect(leftPad, tagY, 4, tagH);
-  ctx.fillStyle = '#EFE6D5';
-  ctx.font = `600 ${IS_PORTRAIT ? 18 : 11}px ui-monospace, Menlo, monospace`;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`CH.${beat.num}  //  ${beat.date}  //  ${t.toFixed(1).padStart(4,'0')}s`, leftPad + 14, tagY + tagH / 2);
+  ctx.globalAlpha = 0.35;
+  ctx.drawImage(grainCanvas, 0, 0, W, H);
   ctx.restore();
 
-  // Bottom chapter badge + caption ribbon
-  const capY = IS_PORTRAIT ? H - 270 : 626;
-  const badgeY = capY - (IS_PORTRAIT ? 78 : 50);
+  // Bottom readability scrim so text ALWAYS pops crisply
+  const scrim = ctx.createLinearGradient(0, H * 0.58, 0, H);
+  scrim.addColorStop(0, 'rgba(12,10,8,0)');
+  scrim.addColorStop(0.55, 'rgba(12,10,8,0.52)');
+  scrim.addColorStop(1, 'rgba(12,10,8,0.88)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, H * 0.58, W, H * 0.42);
 
+  // Double hairline ivory/gold border
+  const m = P ? 36 : 22;
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate((1 - clamp01(enter)) * -18, 0);
-  const bh = IS_PORTRAIT ? 56 : 36;
-  ctx.font = `700 ${IS_PORTRAIT ? 28 : 17}px Georgia, serif`;
-  const titleText = `${beat.num} · ${beat.label}`;
-  const bw = Math.min(W - leftPad * 2, ctx.measureText(titleText).width + (IS_PORTRAIT ? 48 : 34));
-  ctx.fillStyle = 'rgba(22,19,17,0.74)';
-  ctx.beginPath(); ctx.roundRect(leftPad, badgeY, bw, bh, 5); ctx.fill();
-  ctx.fillStyle = '#C93C2B';
-  ctx.fillRect(leftPad, badgeY, 5, bh);
-  ctx.fillStyle = '#F3ECE0';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(titleText, leftPad + 18, badgeY + bh / 2 + 1);
-  ctx.restore();
-
-  // Caption ribbon
-  ctx.save();
-  ctx.globalAlpha = alpha * 0.96;
-  ctx.font = `600 ${IS_PORTRAIT ? 34 : 20}px "Noto Sans Devanagari", system-ui, sans-serif`;
-  const maxBarW = IS_PORTRAIT ? W - 120 : 860;
-  const lines = wrapLines(beat.hi_caption || beat.hi_narration, maxBarW - 56);
-  const lineH = IS_PORTRAIT ? 46 : 28;
-  const barH = Math.max(IS_PORTRAIT ? 84 : 44, lines.length * lineH + 22);
-  const barX = (W - maxBarW) / 2;
-  ctx.fillStyle = 'rgba(18,16,14,0.76)';
-  ctx.beginPath(); ctx.roundRect(barX, capY, maxBarW, barH, 8); ctx.fill();
-  ctx.strokeStyle = 'rgba(234,226,211,0.22)';
+  ctx.strokeStyle = 'rgba(242,232,212,0.42)';
+  ctx.lineWidth = P ? 2.5 : 1.5;
+  ctx.strokeRect(m, m, W - m*2, H - m*2);
+  ctx.strokeStyle = 'rgba(208,172,108,0.28)';
   ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = '#F6EFE2';
+  ctx.strokeRect(m + 9, m + 9, W - (m + 9)*2, H - (m + 9)*2);
+  ctx.restore();
+
+  // Top progress bar
+  const prog = clamp01(t / TOTAL_DUR);
+  ctx.fillStyle = 'rgba(242,232,212,0.22)';
+  ctx.fillRect(m + 9, m + 9, W - (m + 9)*2, P ? 8 : 5);
+  ctx.fillStyle = '#D93E2B';
+  ctx.fillRect(m + 9, m + 9, (W - (m + 9)*2) * prog, P ? 8 : 5);
+
+  // Vermilion Hanko seal (top-right)
+  const s = P ? 96 : 52;
+  ctx.save();
+  ctx.translate(W - m - s * 0.85, m + s * 1.0);
+  ctx.rotate(-0.035);
+  ctx.fillStyle = '#A62B22';
+  ctx.fillRect(-s/2, -s/2, s, s);
+  ctx.strokeStyle = '#F3ECE0';
+  ctx.lineWidth = P ? 3 : 1.8;
+  ctx.strokeRect(-s/2 + 5, -s/2 + 5, s - 10, s - 10);
+  ctx.fillStyle = '#F3ECE0';
+  ctx.font = `700 ${Math.round(s * 0.27)}px "Liberation Serif", Georgia, serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const startY = capY + barH / 2 - ((lines.length - 1) * lineH) / 2;
-  lines.forEach((ln, idx) => ctx.fillText(ln, W / 2, startY + idx * lineH));
+  ctx.fillText(String(CFG.sealTop || 'UPSC').slice(0, 4), 0, -s * 0.14);
+  ctx.font = `700 ${Math.round(s * 0.22)}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText(String(CFG.sealBottom || 'PCS').slice(0, 4), 0, s * 0.18);
   ctx.restore();
-}
 
-function drawAtmosphere(mood, t) {
+  // Left-edge reactive chapter rail
+  const railX = P ? 68 : 48;
+  const topY = P ? 260 : 128;
+  const botY = P ? H - 480 : 540;
+  const railH = botY - topY;
   ctx.save();
-  const isFire = mood === 'fire' || mood === 'barrage';
-  const isAsh = mood === 'ash';
-  particles.forEach(p => {
-    if (isFire) {
-      const px = ((p.x * W + t * 55 + Math.sin(t * 2 + p.ph) * 28) % W);
-      const py = ((p.y * H - t * (65 + p.sp * 240)) % H + H) % H;
-      ctx.fillStyle = `rgba(235,98,48,${0.30 + 0.35 * Math.sin(t * 5 + p.ph)})`;
-      ctx.beginPath(); ctx.arc(px, py, p.r, 0, Math.PI * 2); ctx.fill();
-    } else if (isAsh) {
-      const px = ((p.x * W + Math.sin(t * 0.9 + p.ph) * 36) % W + W) % W;
-      const py = ((p.y * H + t * (28 + p.sp * 110)) % H);
-      ctx.fillStyle = 'rgba(240,235,224,0.46)';
-      ctx.beginPath(); ctx.arc(px, py, p.r * 0.95, 0, Math.PI * 2); ctx.fill();
-    } else {
-      const px = ((p.x * W + t * 14) % W);
-      const py = ((p.y * H + Math.sin(t * 0.7 + p.ph) * 18) % H);
-      ctx.fillStyle = 'rgba(245,236,216,0.16)';
-      ctx.beginPath(); ctx.arc(px, py, p.r * 0.7, 0, Math.PI * 2); ctx.fill();
-    }
+  ctx.strokeStyle = 'rgba(242,232,212,0.34)';
+  ctx.lineWidth = P ? 4 : 2.2;
+  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, botY); ctx.stroke();
+  ctx.strokeStyle = '#E04632';
+  ctx.lineWidth = P ? 5 : 3;
+  ctx.beginPath(); ctx.moveTo(railX, topY); ctx.lineTo(railX, topY + railH * prog); ctx.stroke();
+  BEATS.forEach((b, i) => {
+    const ny = topY + (b.start / TOTAL_DUR) * railH;
+    const active = i === beatIdx;
+    ctx.fillStyle = active ? '#FF6B4A' : (i < beatIdx ? '#F3ECE0' : 'rgba(242,232,212,0.45)');
+    ctx.beginPath(); ctx.arc(railX, ny, active ? (P ? 11 : 6) : (P ? 6 : 3.5), 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.restore();
+
+  // Top-left monospace archive stamp
+  const enter = springSettle(lt / 0.55);
+  const exit = clamp01((beat.end - t) / 0.35);
+  const alpha = clamp01(Math.min(enter * 1.25, exit));
+  const lx = P ? 96 : 74;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(18,16,14,0.78)';
+  const th = P ? 58 : 30;
+  const tw = P ? 460 : 280;
+  const ty = P ? 84 : 46;
+  ctx.fillRect(lx, ty, tw, th);
+  ctx.fillStyle = '#E04632';
+  ctx.fillRect(lx, ty, P ? 7 : 4, th);
+  ctx.fillStyle = '#F7F0E4';
+  ctx.font = `700 ${P ? 24 : 13}px "Liberation Mono", ui-monospace, monospace`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`CH.${beat.num} // ${beat.date || 'UPSC'} // ${t.toFixed(1)}s`, lx + 18, ty + th / 2);
+  ctx.restore();
+
+  // Big bold kinetic chapter title
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate((1 - clamp01(enter)) * -24, 0);
+  const titleFont = P ? 50 : 28;
+  ctx.font = `700 ${titleFont}px "Liberation Serif", Georgia, serif`;
+  const titleStr = `${beat.num} · ${beat.label || ''}`;
+  const titleY = P ? H - 430 : 548;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillText(titleStr, lx + 3, titleY + 3);
+  ctx.fillStyle = '#F7F0E4';
+  ctx.fillText(titleStr, lx, titleY);
+  // Crisp accent underline
+  ctx.fillStyle = '#E04632';
+  ctx.fillRect(lx, titleY + (P ? 14 : 9), Math.min(W - lx * 2, ctx.measureText(titleStr).width * 0.48), P ? 6 : 4);
+  ctx.restore();
+
+  // High-contrast Hindi Devanagari caption card (centered, crisp, huge on 9:16!)
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.98;
+  const capFont = P ? 44 : 24;
+  ctx.font = `700 ${capFont}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+  const maxBarW = P ? W - 110 : 940;
+  const lines = wrapLines(beat.hi_caption || beat.hi_narration || '', maxBarW - 60);
+  const lineH = P ? 60 : 34;
+  const barH = Math.max(P ? 120 : 56, lines.length * lineH + (P ? 44 : 24));
+  const barX = (W - maxBarW) / 2;
+  const barY = P ? H - 350 : 596;
+  ctx.fillStyle = 'rgba(14,12,10,0.84)';
+  ctx.beginPath(); ctx.roundRect(barX, barY, maxBarW, barH, P ? 14 : 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(242,232,212,0.34)';
+  ctx.lineWidth = P ? 2.5 : 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#FFF9EE';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const startY = barY + barH / 2 - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((ln, idx) => {
+    ctx.fillText(ln, W / 2, startY + idx * lineH);
   });
   ctx.restore();
 }
 
 window.renderFrame = function(t) {
-  ctx.fillStyle = '#161412';
+  ctx.fillStyle = '#141210';
   ctx.fillRect(0, 0, W, H);
   if (!BEATS.length) return;
 
@@ -329,39 +419,38 @@ window.renderFrame = function(t) {
     const dt = lt - dur * 0.32;
     if (dt >= 0 && dt < 0.7) {
       const f = Math.exp(-dt * 7.5);
-      sx = Math.sin(dt * 85) * 9 * f;
-      sy = Math.cos(dt * 72) * 6 * f;
+      sx = Math.sin(dt * 85) * 12 * f;
+      sy = Math.cos(dt * 72) * 8 * f;
     }
   }
 
-  const kb = b.kb || [1.0, 1.09, 0.5, 0.5, 0.48, 0.5];
-  drawImageKB(IMGS[idx], b.mood, t, lerp(kb[0], kb[1], p), lerp(kb[2], kb[4], p), lerp(kb[3], kb[5], p), 1.0, sx, sy);
+  const kb = b.kb || [1.0, 1.12, 0.5, 0.5, 0.48, 0.48];
+  drawImageKB(IMGS[idx], b.mood, lt, t, idx, lerp(kb[0], kb[1], p), lerp(kb[2], kb[4], p), lerp(kb[3], kb[5], p), 1.0, sx, sy);
 
+  // Smooth ink-brush whip-wipe transition between beats
   const xfade = 0.55;
   if (idx > 0 && lt < xfade) {
     const wp = easeOutCubic(lt / xfade);
     const prev = BEATS[idx - 1];
-    const pkb = prev.kb || [1.0, 1.09, 0.5, 0.5, 0.48, 0.5];
-    drawImageKB(IMGS[idx - 1], prev.mood, t, pkb[1], pkb[4], pkb[5], 1 - wp, -wp * 28, 0);
-    const seamX = wp * (W + 80) - 40;
-    const sg = ctx.createLinearGradient(seamX - 45, 0, seamX + 45, 0);
-    sg.addColorStop(0, 'rgba(20,16,14,0)');
-    sg.addColorStop(0.5, `rgba(20,16,14,${0.55 * (1 - wp)})`);
-    sg.addColorStop(1, 'rgba(20,16,14,0)');
+    const pkb = prev.kb || [1.0, 1.10, 0.5, 0.5, 0.48, 0.48];
+    drawImageKB(IMGS[idx - 1], prev.mood, dur, t, idx - 1, pkb[1], pkb[4], pkb[5], 1 - wp, -wp * 34, 0);
+    const seamX = wp * (W + 100) - 50;
+    const sg = ctx.createLinearGradient(seamX - 60, 0, seamX + 60, 0);
+    sg.addColorStop(0, 'rgba(16,13,11,0)');
+    sg.addColorStop(0.5, `rgba(16,13,11,${0.62 * (1 - wp)})`);
+    sg.addColorStop(1, 'rgba(16,13,11,0)');
     ctx.fillStyle = sg;
-    ctx.fillRect(seamX - 45, 0, 90, H);
+    ctx.fillRect(seamX - 60, 0, 120, H);
   }
 
   drawAtmosphere(b.mood, t);
-  drawOpuscarFrame();
-  drawTimelineRail(t, idx);
-  drawEditorialHUD(b, lt, t);
+  drawFrameAndHUD(b, idx, lt, t);
 
   if (t < 0.65) {
-    ctx.fillStyle = `rgba(18,16,14,${1 - t / 0.65})`;
+    ctx.fillStyle = `rgba(14,12,10,${1 - t / 0.65})`;
     ctx.fillRect(0, 0, W, H);
-  } else if (t > TOTAL_DUR - 1.1) {
-    ctx.fillStyle = `rgba(18,16,14,${clamp01((t - (TOTAL_DUR - 1.1)) / 1.1)})`;
+  } else if (t > TOTAL_DUR - 1.0) {
+    ctx.fillStyle = `rgba(14,12,10,${clamp01((t - (TOTAL_DUR - 1.0)) / 1.0)})`;
     ctx.fillRect(0, 0, W, H);
   }
 };

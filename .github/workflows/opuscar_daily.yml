@@ -1,4 +1,4 @@
-name: UPSC/PCS Free Animated Motion Graphics Worker
+name: UPSC/PCS 95-Style Lemo-Opuscar Animated Worker
 
 on:
   workflow_dispatch:
@@ -39,10 +39,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-liberation
 
-      - name: Install Python deps + Playwright Chromium
+      - name: Install Python deps
         run: |
-          pip install -q edge-tts playwright requests google-api-python-client google-auth
-          python3 -m playwright install chromium --with-deps
+          pip install -q edge-tts pillow numpy scipy requests google-api-python-client google-auth
 
       - name: Plan rotating script & storyboard
         env:
@@ -52,10 +51,11 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: python3 plan_fusion.py
 
-      - name: Render ₹0 animated motion-graphics video
+      - name: Render 95-style Lemo-Opuscar animated video
         env:
           OUTPUT_FORMAT: ${{ github.event.inputs.output_format || '9x16' }}
-        run: python3 render_motion.py
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: python3 render_lemo.py
 
       - name: Upload 9x16 Reel to rolling GitHub Release CDN
         if: ${{ (github.event.inputs.output_format || '9x16') != '16x9' }}

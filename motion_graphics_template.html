@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>UPSC/PCS Kinetic Motion Graphics Engine (₹0 Free)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { overflow: hidden; background: #0D1117; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const CFG = window.__FUSION_CFG__ || {
+  width: 1080,
+  height: 1920,
+  totalDur: 42.0,
+  runNumber: 1,
+  sealTop: 'UPSC',
+  sealBottom: 'PCS',
+  title: 'UPSC Rapid Motion Explainer',
+  beats: [],
+};
+
+const W = CFG.width;
+const H = CFG.height;
+const P = H > W;
+const TOTAL_DUR = Math.max(1.0, CFG.totalDur || 42.0);
+const BEATS = CFG.beats || [];
+const RUN = Number(CFG.runNumber || 1);
+
+const PALETTES = [
+  { name: 'Vox Midnight',     bg: '#0D1117', bg2: '#161F2E', card: 'rgba(22,31,46,0.92)',  ink: '#F8FAFC', muted: '#94A3B8', accent: '#F5B700', accent2: '#E63946', grid: 'rgba(148,163,184,0.10)', light: false },
+  { name: 'Editorial Paper',  bg: '#F4EFE4', bg2: '#E6DEC9', card: 'rgba(255,252,245,0.96)', ink: '#181614', muted: '#5F574E', accent: '#C93C2B', accent2: '#1D4ED8', grid: 'rgba(24,22,20,0.08)',    light: true  },
+  { name: 'Blueprint Tech',   bg: '#091A30', bg2: '#0F2B4C', card: 'rgba(12,34,62,0.92)',  ink: '#F0F9FF', muted: '#7DD3FC', accent: '#38BDF8', accent2: '#FBBF24', grid: 'rgba(56,189,248,0.13)',  light: false },
+  { name: 'Forest Chronicle', bg: '#0E2019', bg2: '#163328', card: 'rgba(20,46,36,0.92)',  ink: '#F4FAF6', muted: '#9CC5B0', accent: '#E9C46A', accent2: '#E76F51', grid: 'rgba(233,196,106,0.10)', light: false },
+  { name: 'Crimson Archive',  bg: '#1A0F14', bg2: '#2B1720', card: 'rgba(43,23,32,0.92)',  ink: '#FFF7ED', muted: '#D6B8C2', accent: '#FF6B6B', accent2: '#F4A261', grid: 'rgba(255,107,107,0.10)', light: false },
+  { name: 'Slate Swiss',      bg: '#111827', bg2: '#1F2937', card: 'rgba(31,41,55,0.92)',  ink: '#FFFFFF', muted: '#9CA3AF', accent: '#10B981', accent2: '#6366F1', grid: 'rgba(255,255,255,0.07)', light: false },
+];
+
+const PAL = PALETTES[(RUN * 5) % PALETTES.length];
+const canvas = document.getElementById('c');
+canvas.width = W;
+canvas.height = H;
+const ctx = canvas.getContext('2d');
+
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const easeOutCubic = x => { x = clamp01(x); return 1 - Math.pow(1 - x, 3); };
+const easeOutExpo = x => { x = clamp01(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+function spring(t) {
+  if (t <= 0) return 0;
+  return 1 - Math.exp(-8.5 * t) * Math.cos(9.5 * t);
+}
+function mulberry32(a) {
+  return function() {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function wrapLines(text, maxW) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function extractNumber(str, fallback) {
+  const m = String(str || '').match(/(\d{1,4})/);
+  return m ? parseInt(m[1], 10) : fallback;
+}
+
+function extractYearLabel(beat, idx) {
+  const txt = `${beat.date || ''} ${beat.label || ''} ${beat.hi_narration || ''}`;
+  const m = txt.match(/\b(1[0-9]{3}|20[0-9]{2}|[1-9][0-9]{2}\s*(?:BC|BCE|AD|CE))\b/i);
+  if (m) return m[1].toUpperCase();
+  if (beat.date && beat.date.length <= 12) return beat.date;
+  return `STEP ${beat.num || idx + 1}`;
+}
+
+// Animated geometric background grid + subtle drifting data particles
+function drawAnimatedGrid(t) {
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, PAL.bg);
+  g.addColorStop(1, PAL.bg2);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const step = P ? 72 : 56;
+  const ox = (t * 14) % step;
+  const oy = (t * 9) % step;
+  ctx.save();
+  ctx.strokeStyle = PAL.grid;
+  ctx.lineWidth = 1.2;
+  for (let x = -step + ox; x < W + step; x += step) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = -step + oy; y < H + step; y += step) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  // Subtle glowing accent orbs
+  const r1 = P ? 420 : 320;
+  const cx1 = W * 0.2 + Math.sin(t * 0.35) * 90;
+  const cy1 = H * 0.24 + Math.cos(t * 0.28) * 60;
+  const rg1 = ctx.createRadialGradient(cx1, cy1, 10, cx1, cy1, r1);
+  rg1.addColorStop(0, PAL.light ? 'rgba(201,60,43,0.10)' : 'rgba(255,255,255,0.06)');
+  rg1.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = rg1;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle floating dust dots
+  const rng = mulberry32(RUN * 77 + 13);
+  for (let i = 0; i < 26; i++) {
+    const px = ((rng() * W + t * (12 + rng() * 24)) % W);
+    const py = ((rng() * H - t * (8 + rng() * 18)) % H + H) % H;
+    ctx.fillStyle = i % 3 === 0 ? PAL.accent : PAL.muted;
+    ctx.globalAlpha = 0.16 + 0.10 * Math.sin(t * 1.8 + i);
+    ctx.beginPath(); ctx.arc(px, py, (P ? 3 : 2) + rng() * 3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 1: ANIMATED TIMELINE CHRONOLOGY ENGINE
+// ============================================================================
+function drawTimelineScene(beat, idx, lt, dur, t) {
+  const cy = P ? H * 0.43 : H * 0.46;
+  const lx = P ? 96 : 84;
+  const rx = W - lx;
+  const span = rx - lx;
+  const total = Math.max(2, BEATS.length);
+  const progress = clamp01((idx + easeOutCubic(lt / dur)) / total);
+
+  // Big animated year hero header
+  const hero = extractYearLabel(beat, idx);
+  const sHero = spring(lt / 0.55);
+  ctx.save();
+  ctx.translate(W / 2, P ? H * 0.23 : H * 0.22);
+  ctx.scale(0.86 + 0.14 * sHero, 0.86 + 0.14 * sHero);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = PAL.accent;
+  ctx.font = `900 ${P ? 128 : 84}px "Liberation Sans", sans-serif`;
+  ctx.fillText(hero, 0, 0);
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `700 ${P ? 46 : 28}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText(beat.label || '', 0, P ? 92 : 58);
+  ctx.restore();
+
+  // Horizontal glowing track
+  ctx.save();
+  ctx.strokeStyle = PAL.muted;
+  ctx.globalAlpha = 0.30;
+  ctx.lineWidth = P ? 8 : 5;
+  ctx.beginPath(); ctx.moveTo(lx, cy); ctx.lineTo(rx, cy); ctx.stroke();
+
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineWidth = P ? 10 : 6;
+  ctx.beginPath(); ctx.moveTo(lx, cy); ctx.lineTo(lx + span * progress, cy); ctx.stroke();
+
+  // Milestone nodes popping sequentially
+  BEATS.forEach((b, i) => {
+    const nx = lx + (span * i) / (total - 1);
+    const active = i === idx;
+    const done = i < idx;
+    const pulse = active ? 1 + 0.18 * Math.sin(t * 7) : 1;
+    const nr = (active ? (P ? 28 : 18) : (P ? 16 : 10)) * pulse;
+    if (active) {
+      ctx.fillStyle = PAL.accent;
+      ctx.globalAlpha = 0.24;
+      ctx.beginPath(); ctx.arc(nx, cy, nr * 1.9, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = active ? PAL.accent : (done ? PAL.ink : PAL.bg2);
+    ctx.strokeStyle = active || done ? PAL.accent : PAL.muted;
+    ctx.lineWidth = P ? 5 : 3;
+    ctx.beginPath(); ctx.arc(nx, cy, nr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    const lbl = extractYearLabel(b, i).slice(0, 8);
+    ctx.fillStyle = active ? PAL.accent : PAL.muted;
+    ctx.font = `700 ${P ? 24 : 14}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(lbl, nx, cy + (i % 2 === 0 ? (P ? 64 : 40) : (P ? -56 : -34)));
+  });
+  ctx.restore();
+
+  // Bottom mini fact cards for previous + current step
+  const cardW = P ? W - 150 : 680;
+  const cardH = P ? 180 : 100;
+  const cardY = P ? H * 0.56 : H * 0.62;
+  const enter = easeOutExpo(lt / 0.45);
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.translate(0, (1 - enter) * 40);
+  ctx.fillStyle = PAL.card;
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineWidth = P ? 4 : 2.5;
+  ctx.beginPath(); ctx.roundRect((W - cardW) / 2, cardY, cardW, cardH, 18); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = PAL.muted;
+  ctx.font = `700 ${P ? 24 : 14}px "Liberation Mono", monospace`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`TIMELINE NODE ${beat.num} OF ${total}`, (W - cardW) / 2 + 34, cardY + (P ? 46 : 26));
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `700 ${P ? 38 : 22}px "Liberation Sans", sans-serif`;
+  ctx.fillText((beat.label || '').slice(0, 32), (W - cardW) / 2 + 34, cardY + (P ? 106 : 62));
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 2: ANIMATED MAP / RADAR ARC TRAJECTORY ENGINE
+// ============================================================================
+function drawMapArcScene(beat, idx, lt, dur, t) {
+  const cx = W / 2;
+  const cy = P ? H * 0.41 : H * 0.45;
+  const mapR = P ? W * 0.40 : H * 0.30;
+
+  // Stylized India / regional polygon silhouette
+  const pts = [
+    [-0.18, -0.78], [0.08, -0.68], [0.18, -0.45], [0.38, -0.35],
+    [0.65, -0.25], [0.58, -0.05], [0.30, 0.08], [0.22, 0.36],
+    [0.05, 0.68], [-0.08, 0.80], [-0.22, 0.56], [-0.36, 0.25],
+    [-0.48, -0.04], [-0.56, -0.25], [-0.32, -0.50], [-0.28, -0.68]
+  ];
+
+  ctx.save();
+  // Radar rings
+  for (let i = 1; i <= 3; i++) {
+    ctx.strokeStyle = PAL.accent;
+    ctx.globalAlpha = 0.12 + (i === 1 ? 0.06 : 0);
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, mapR * (0.45 + i * 0.22), 0, Math.PI * 2); ctx.stroke();
+  }
+  // Rotating radar sweep line
+  const sweep = (t * 0.9) % (Math.PI * 2);
+  ctx.globalAlpha = 0.28;
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(sweep) * mapR * 1.12, cy + Math.sin(sweep) * mapR * 1.12); ctx.stroke();
+
+  // Map landmass shape
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = PAL.light ? 'rgba(24,22,20,0.12)' : 'rgba(255,255,255,0.08)';
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineWidth = P ? 4 : 2.5;
+  ctx.beginPath();
+  pts.forEach(([px, py], i) => {
+    const sx = cx + px * mapR * 1.18;
+    const sy = cy + py * mapR * 1.08;
+    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+  });
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  // Animated curved route arcs between pins
+  const pins = [
+    { x: -0.24, y: -0.46, lbl: 'PUNJAB' },
+    { x: -0.02, y: -0.32, lbl: 'DELHI' },
+    { x: 0.30,  y: -0.18, lbl: 'BIHAR' },
+    { x: -0.20, y: 0.06,  lbl: 'MUMBAI' },
+    { x: 0.08,  y: 0.42,  lbl: 'SOUTH' },
+  ];
+  const activePin = idx % pins.length;
+  const drawP = easeOutCubic(lt / Math.max(0.8, dur * 0.65));
+
+  for (let i = 0; i < pins.length - 1; i++) {
+    const p1 = pins[i], p2 = pins[(i + 1) % pins.length];
+    const x1 = cx + p1.x * mapR * 1.18, y1 = cy + p1.y * mapR * 1.08;
+    const x2 = cx + p2.x * mapR * 1.18, y2 = cy + p2.y * mapR * 1.08;
+    const mx = (x1 + x2) / 2, my = Math.min(y1, y2) - (P ? 80 : 48);
+    ctx.strokeStyle = i === activePin ? PAL.accent2 : PAL.accent;
+    ctx.globalAlpha = i === activePin ? 0.95 : 0.42;
+    ctx.lineWidth = i === activePin ? (P ? 5 : 3) : 2;
+    ctx.setLineDash([12, 8]);
+    ctx.lineDashOffset = -t * 60;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(mx, my, x2, y2); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Sonar pins
+  pins.forEach((p, i) => {
+    const sx = cx + p.x * mapR * 1.18, sy = cy + p.y * mapR * 1.08;
+    const isAct = i === activePin;
+    if (isAct) {
+      const wave = ((t * 1.3) % 1);
+      ctx.strokeStyle = PAL.accent2;
+      ctx.globalAlpha = (1 - wave) * 0.85;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(sx, sy, (P ? 18 : 11) + wave * (P ? 85 : 52), 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = isAct ? PAL.accent2 : PAL.accent;
+    ctx.beginPath(); ctx.arc(sx, sy, isAct ? (P ? 14 : 9) : (P ? 8 : 5), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = PAL.ink;
+    ctx.font = `700 ${P ? 22 : 12}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(p.lbl, sx, sy + (P ? 36 : 22));
+  });
+  ctx.restore();
+
+  // Headline banner top
+  ctx.save();
+  const s = spring(lt / 0.5);
+  ctx.globalAlpha = clamp01(s * 1.2);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = PAL.accent;
+  ctx.font = `800 ${P ? 28 : 15}px "Liberation Mono", monospace`;
+  ctx.fillText(`GEO-BRIEF  ·  ${beat.date || CFG.sealTop || 'UPSC'}`, cx, P ? 130 : 52);
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 ${P ? 58 : 34}px "Liberation Serif", Georgia, serif`;
+  wrapLines(beat.label || '', P ? W - 120 : 880).slice(0, 2).forEach((ln, i) => {
+    ctx.fillText(ln, cx, (P ? 200 : 94) + i * (P ? 68 : 38));
+  });
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 3: ANIMATED BAR CHART / RANKING RACE ENGINE
+// ============================================================================
+function drawBarChartScene(beat, idx, lt, dur, t) {
+  const padX = P ? 92 : 96;
+  const chartW = W - padX * 2;
+  const startY = P ? H * 0.29 : H * 0.28;
+  const rowH = P ? 116 : 64;
+  const rng = mulberry32(RUN * 41 + idx * 19 + 7);
+
+  // Build 4-5 dynamic animated bars labeled from beats
+  const count = Math.min(5, Math.max(4, BEATS.length));
+  const items = [];
+  for (let i = 0; i < count; i++) {
+    const b = BEATS[(idx + i) % BEATS.length] || beat;
+    const val = i === 0 ? 92 : Math.round(32 + rng() * 52);
+    items.push({ lbl: (b.label || `Metric ${i + 1}`).slice(0, 20), val, active: i === 0 });
+  }
+  const animP = easeOutExpo(lt / Math.max(0.9, dur * 0.45));
+
+  // Header
+  ctx.save();
+  ctx.fillStyle = PAL.accent;
+  ctx.font = `800 ${P ? 28 : 15}px "Liberation Mono", monospace`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`DATA SNAPSHOT  ·  STEP ${beat.num}`, padX, P ? 140 : 60);
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 ${P ? 56 : 32}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText((beat.label || '').slice(0, 30), padX, P ? 212 : 102);
+
+  items.forEach((it, i) => {
+    const y = startY + i * rowH;
+    const delay = i * 0.08;
+    const p = easeOutExpo(clamp01((lt - delay) / 0.85));
+    const maxBarW = chartW * (P ? 0.72 : 0.74);
+    const bw = maxBarW * (it.val / 100) * p;
+    const bh = P ? 46 : 26;
+
+    ctx.fillStyle = PAL.muted;
+    ctx.font = `700 ${P ? 28 : 15}px "Liberation Sans", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.fillText(it.lbl, padX, y);
+
+    // Track
+    ctx.fillStyle = PAL.light ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)';
+    ctx.beginPath(); ctx.roundRect(padX, y + (P ? 18 : 10), maxBarW, bh, 8); ctx.fill();
+
+    // Active bar
+    ctx.fillStyle = it.active ? PAL.accent : PAL.accent2;
+    ctx.globalAlpha = it.active ? 1.0 : 0.65;
+    ctx.beginPath(); ctx.roundRect(padX, y + (P ? 18 : 10), Math.max(8, bw), bh, 8); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Ticking percentage value
+    const shownVal = Math.round(it.val * p);
+    ctx.fillStyle = it.active ? PAL.accent : PAL.ink;
+    ctx.font = `800 ${P ? 34 : 20}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`${shownVal}%`, padX + bw + (P ? 20 : 14), y + (P ? 52 : 30));
+  });
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 4: KINETIC TYPOGRAPHY + HIGHLIGHTER SWEEP ENGINE
+// ============================================================================
+function drawKineticTypeScene(beat, idx, lt, dur, t) {
+  const words = (beat.label || 'UPSC KEY INSIGHT').split(/\s+/).slice(0, 6);
+  const cx = W / 2;
+  const startY = P ? H * 0.34 : H * 0.34;
+  const lineH = P ? 114 : 70;
+
+  // Big rotating subtle ring behind type
+  ctx.save();
+  ctx.translate(cx, P ? H * 0.43 : H * 0.44);
+  ctx.rotate(t * 0.25);
+  ctx.strokeStyle = PAL.accent;
+  ctx.globalAlpha = 0.14;
+  ctx.lineWidth = P ? 18 : 10;
+  ctx.setLineDash([48, 36]);
+  ctx.beginPath(); ctx.arc(0, 0, P ? 330 : 210, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  // Giant beat watermark
+  ctx.save();
+  ctx.globalAlpha = 0.10;
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `900 ${P ? 420 : 260}px "Liberation Sans", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(String(beat.num || '01'), cx, P ? H * 0.43 : H * 0.44);
+  ctx.restore();
+
+  // Words slam in sequentially with spring physics
+  ctx.save();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const rows = [];
+  for (let i = 0; i < words.length; i += 2) {
+    rows.push(words.slice(i, i + 2).join(' '));
+  }
+  rows.forEach((row, rIdx) => {
+    const p = spring((lt - rIdx * 0.16) / 0.55);
+    const y = startY + rIdx * lineH;
+    const isLast = rIdx === rows.length - 1;
+    ctx.save();
+    ctx.translate(cx, y + (1 - p) * 55);
+    ctx.globalAlpha = clamp01(p * 1.4);
+    ctx.font = `900 ${P ? 92 : 56}px "Liberation Serif", Georgia, serif`;
+    if (isLast) {
+      const tw = ctx.measureText(row).width;
+      const sweep = easeOutExpo(clamp01((lt - 0.45) / 0.6));
+      ctx.fillStyle = PAL.accent;
+      ctx.fillRect(-tw / 2 - 16, P ? 12 : 6, (tw + 32) * sweep, P ? 36 : 22);
+    }
+    ctx.fillStyle = PAL.ink;
+    ctx.fillText(row.toUpperCase(), 0, 0);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 5: ANIMATED PROCESS FLOWCHART (CAUSE -> MECHANISM -> IMPACT)
+// ============================================================================
+function drawFlowDiagramScene(beat, idx, lt, dur, t) {
+  const cx = W / 2;
+  const steps = ['CONTEXT', 'KEY ACTION', 'EXAM IMPACT'];
+  const vals = [
+    beat.date || 'Background',
+    (beat.label || 'Core Concept').slice(0, 22),
+    `Prelims Trap #${beat.num || idx + 1}`
+  ];
+  const nodeW = P ? W - 180 : 300;
+  const nodeH = P ? 155 : 130;
+
+  ctx.save();
+  ctx.fillStyle = PAL.accent;
+  ctx.font = `800 ${P ? 28 : 15}px "Liberation Mono", monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText(`CONCEPT FLOW  ·  ${CFG.sealTop || 'UPSC'}`, cx, P ? 136 : 58);
+
+  steps.forEach((st, i) => {
+    const p = spring((lt - i * 0.24) / 0.55);
+    let nx, ny;
+    if (P) {
+      nx = cx - nodeW / 2;
+      ny = 230 + i * 270;
+    } else {
+      nx = 80 + i * 380;
+      ny = H * 0.34;
+    }
+
+    // Animated connector arrow
+    if (i > 0) {
+      const ap = easeOutCubic(clamp01((lt - (i * 0.24 - 0.12)) / 0.45));
+      ctx.strokeStyle = PAL.accent;
+      ctx.lineWidth = P ? 8 : 5;
+      ctx.beginPath();
+      if (P) {
+        const y0 = ny - 115, y1 = y0 + 100 * ap;
+        ctx.moveTo(cx, y0); ctx.lineTo(cx, y1);
+      } else {
+        const x0 = nx - 80, x1 = x0 + 68 * ap;
+        ctx.moveTo(x0, ny + nodeH / 2); ctx.lineTo(x1, ny + nodeH / 2);
+      }
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.globalAlpha = clamp01(p * 1.2);
+    ctx.translate(nx + nodeW / 2, ny + nodeH / 2 + (1 - p) * 35);
+    ctx.scale(0.9 + 0.1 * p, 0.9 + 0.1 * p);
+    const active = i === 1;
+    ctx.fillStyle = active ? PAL.accent : PAL.card;
+    ctx.strokeStyle = active ? PAL.ink : PAL.accent;
+    ctx.lineWidth = P ? 5 : 3;
+    ctx.beginPath(); ctx.roundRect(-nodeW / 2, -nodeH / 2, nodeW, nodeH, 20); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = active ? '#111111' : PAL.accent;
+    ctx.font = `800 ${P ? 24 : 13}px "Liberation Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(`0${i + 1} · ${st}`, 0, P ? -26 : -20);
+    ctx.fillStyle = active ? '#111111' : PAL.ink;
+    ctx.font = `800 ${P ? 40 : 22}px "Liberation Serif", Georgia, serif`;
+    ctx.fillText(vals[i], 0, P ? 26 : 20);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENE 6: RADIAL GAUGE / KPI STAT ENGINE
+// ============================================================================
+function drawRadialGaugeScene(beat, idx, lt, dur, t) {
+  const cx = W / 2;
+  const cy = P ? H * 0.41 : H * 0.44;
+  const r = P ? 240 : 148;
+  const pct = 0.65 + ((idx * 17) % 30) / 100;
+  const p = easeOutExpo(lt / Math.max(0.9, dur * 0.55));
+  const shown = Math.round(pct * 100 * p);
+
+  ctx.save();
+  // Orbiting outer tech ticks
+  ctx.translate(cx, cy);
+  ctx.rotate(t * 0.35);
+  ctx.strokeStyle = PAL.muted;
+  ctx.globalAlpha = 0.28;
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 18]);
+  ctx.beginPath(); ctx.arc(0, 0, r + (P ? 46 : 30), 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  // Base track ring
+  ctx.save();
+  ctx.strokeStyle = PAL.light ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = P ? 36 : 22;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+
+  // Active sweep arc
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = P ? 36 : 22;
+  ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct * p); ctx.stroke();
+
+  // Big counting number inside ring
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `900 ${P ? 120 : 72}px "Liberation Sans", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(`${shown}%`, cx, cy - (P ? 12 : 8));
+  ctx.fillStyle = PAL.accent;
+  ctx.font = `700 ${P ? 28 : 15}px "Liberation Mono", monospace`;
+  ctx.fillText('HIGH-YIELD SCORE', cx, cy + (P ? 64 : 42));
+
+  // Title above gauge
+  ctx.fillStyle = PAL.ink;
+  ctx.font = `800 ${P ? 54 : 32}px "Liberation Serif", Georgia, serif`;
+  ctx.fillText((beat.label || '').slice(0, 30), cx, cy - r - (P ? 96 : 56));
+  ctx.restore();
+}
+
+// ============================================================================
+// CHROME + HINDI SUBTITLES
+// ============================================================================
+function drawChromeAndSubtitles(beat, idx, lt, dur, t) {
+  const prog = clamp01(t / TOTAL_DUR);
+  const total = Math.max(1, BEATS.length);
+
+  // Top segmented Stories progress bar
+  const mx = P ? 42 : 28, by = P ? 44 : 18, gap = P ? 10 : 6;
+  const sw = (W - mx * 2 - gap * (total - 1)) / total;
+  for (let i = 0; i < total; i++) {
+    ctx.fillStyle = PAL.light ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.20)';
+    ctx.fillRect(mx + i * (sw + gap), by, sw, P ? 8 : 5);
+    if (i <= idx) {
+      ctx.fillStyle = PAL.accent;
+      ctx.fillRect(mx + i * (sw + gap), by, sw * (i < idx ? 1 : clamp01(lt / dur)), P ? 8 : 5);
+    }
+  }
+
+  // Crisp Hindi subtitle pill
+  const text = (beat.hi_caption || beat.hi_narration || '').trim();
+  if (!text) return;
+  const alpha = clamp01(Math.min(lt / 0.25, (beat.end - t) / 0.25));
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 ${P ? 46 : 25}px "Noto Sans Devanagari", "Liberation Sans", sans-serif`;
+  const maxW = P ? W - 120 : 940;
+  const lines = wrapLines(text, maxW - 60).slice(0, 3);
+  const lh = P ? 62 : 34;
+  const bh = Math.max(P ? 116 : 58, lines.length * lh + (P ? 44 : 24));
+  const bx = (W - maxW) / 2;
+  const bySub = P ? H - bh - 170 : H - bh - 34;
+
+  ctx.fillStyle = PAL.card;
+  ctx.strokeStyle = PAL.accent;
+  ctx.lineWidth = P ? 3 : 2;
+  ctx.beginPath(); ctx.roundRect(bx, bySub, maxW, bh, P ? 18 : 10); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle = PAL.ink;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const sy = bySub + bh / 2 - ((lines.length - 1) * lh) / 2;
+  lines.forEach((ln, i) => ctx.fillText(ln, W / 2, sy + i * lh));
+  ctx.restore();
+}
+
+const SCENES = [
+  drawTimelineScene,
+  drawMapArcScene,
+  drawBarChartScene,
+  drawKineticTypeScene,
+  drawFlowDiagramScene,
+  drawRadialGaugeScene
+];
+
+window.renderFrame = function(t) {
+  if (!BEATS.length) {
+    drawAnimatedGrid(t);
+    return;
+  }
+  let idx = BEATS.length - 1;
+  for (let i = 0; i < BEATS.length; i++) {
+    if (t >= BEATS[i].start && t < BEATS[i].end) { idx = i; break; }
+  }
+  const b = BEATS[idx];
+  const dur = Math.max(0.2, b.end - b.start);
+  const lt = t - b.start;
+
+  drawAnimatedGrid(t);
+  const sceneFn = SCENES[(RUN + idx) % SCENES.length];
+  sceneFn(b, idx, lt, dur, t);
+  drawChromeAndSubtitles(b, idx, lt, dur, t);
+
+  if (t < 0.45) {
+    ctx.fillStyle = `rgba(0,0,0,${1 - t / 0.45})`;
+    ctx.fillRect(0, 0, W, H);
+  } else if (t > TOTAL_DUR - 0.8) {
+    ctx.fillStyle = `rgba(0,0,0,${clamp01((t - (TOTAL_DUR - 0.8)) / 0.8)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+};
+
+window.__READY__ = true;
+</script>
+</body>
+</html>

@@ -21,6 +21,13 @@ import requests
 from playwright.async_api import async_playwright
 
 BEATS_JSON = os.environ.get("BEATS_JSON", "out/beats.json")
+TEMPLATE_FILES = [
+    "templates/t1_vox_dark_studio.html",
+    "templates/t2_newsprint_broadsheet.html",
+    "templates/t3_swiss_poster_split.html",
+    "templates/t4_cyber_blueprint_hud.html",
+    "templates/t5_cinema_obsidian.html",
+]
 TEMPLATE_HTML = "motion_graphics_template.html"
 OUT_DIR = "out"
 TMP_DIR = "tmp_motion"
@@ -163,7 +170,12 @@ def build_sfx_bed(path: str, beats: list, total_dur: float, seed: int):
 
 async def render_format(tag: str, width: int, height: int, plan: dict, beats: list, total_dur: float, mixed_wav: str):
     out_mp4 = os.path.join(OUT_DIR, f"explainer_{tag}.mp4")
-    with open(TEMPLATE_HTML, "r", encoding="utf-8") as f:
+    run_num = int(plan.get("run_number", 1))
+    picked = TEMPLATE_FILES[run_num % len(TEMPLATE_FILES)]
+    if not os.path.exists(picked):
+        picked = TEMPLATE_HTML
+    print(f"[template] Run #{run_num} using standalone template -> {picked}")
+    with open(picked, "r", encoding="utf-8") as f:
         html = f.read()
     cfg = {
         "width": width,

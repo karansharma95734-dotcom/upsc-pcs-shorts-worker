@@ -248,6 +248,7 @@ async def main():
     total_dur = max(3.0, cur_t + 1.0)
     for sc in scenes:
         sc["_total_dur"] = total_dur
+        sc["_run_num"] = run_num
     total_samples = int(math.ceil(total_dur * SR))
 
     voice = np.zeros(total_samples, dtype=np.float32)

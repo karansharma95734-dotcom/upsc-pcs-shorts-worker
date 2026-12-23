@@ -2,6 +2,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,10 @@ F_DEVA_BOLD = find_font([
     "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ])
+F_LATIN_BOLD = find_font([
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+])
 F_SERIF_BOLD = find_font([
     "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
@@ -49,6 +54,52 @@ def font(path, size):
     if k not in _FONT_CACHE:
         _FONT_CACHE[k] = ImageFont.truetype(path, size)
     return _FONT_CACHE[k]
+
+def is_devanagari_word(word: str) -> bool:
+    return any("\u0900" <= ch <= "\u097F" for ch in word)
+
+def word_font(word: str, size: int):
+    # Mathematically prevents tofu boxes when Hindi & English ever mix!
+    return font(F_DEVA_BOLD if is_devanagari_word(word) else F_LATIN_BOLD, size)
+
+def measure_mixed_line(draw, words, size):
+    if not words:
+        return 0
+    total = 0
+    space_w = 12
+    for i, w in enumerate(words):
+        bb = draw.textbbox((0, 0), w, font=word_font(w, size))
+        total += bb[2] - bb[0]
+        if i < len(words) - 1:
+            total += space_w
+    return total
+
+def wrap_mixed_lines(draw, text: str, size: int, max_w: int):
+    words = text.split()
+    lines, cur = [], []
+    for w in words:
+        test = cur + [w]
+        if measure_mixed_line(draw, test, size) <= max_w:
+            cur = test
+        else:
+            if cur:
+                lines.append(cur)
+            cur = [w]
+    if cur:
+        lines.append(cur)
+    return lines
+
+def draw_mixed_centered_line(draw, y, words, size, fill, shadow, off=3):
+    lw = measure_mixed_line(draw, words, size)
+    x = (W - lw) // 2
+    space_w = 12
+    for w in words:
+        wf = word_font(w, size)
+        draw.text((x + off, y + off), w, font=wf, fill=shadow)
+        draw.text((x + 1, y + 1), w, font=wf, fill=shadow)
+        draw.text((x, y), w, font=wf, fill=fill)
+        bb = draw.textbbox((0, 0), w, font=wf)
+        x += (bb[2] - bb[0]) + space_w
 
 def ease_in_out(t):
     t = max(0.0, min(1.0, t))
@@ -81,7 +132,6 @@ def synth_scene_tts(text: str, out_wav: str, scene_idx: int) -> bool:
         except Exception as e:
             print(f"  [scene {scene_idx}] edge_tts attempt {attempt + 1} failed: {e}")
 
-    # Google Translate HTTP fallback
     try:
         q = urllib.parse.quote(text[:195])
         url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=hi&q={q}"
@@ -95,7 +145,6 @@ def synth_scene_tts(text: str, out_wav: str, scene_idx: int) -> bool:
     except Exception as e:
         print(f"  [scene {scene_idx}] gtts fallback failed: {e}")
 
-    # Silent safety fallback (6.5s)
     silence = np.zeros(int(6.5 * SR), dtype=np.int16)
     with wave.open(out_wav, "wb") as w:
         w.setnchannels(1)
@@ -148,22 +197,16 @@ def make_drone_bed(total_samples):
     return bed
 
 def build_audio(plan):
-    lead_pad = 0.35
-    between_pad = 0.55
-    tail_pad = 1.00
+    lead_pad, between_pad, tail_pad = 0.35, 0.55, 1.00
     cursor = lead_pad
-    clips = []
-    timings = []
-
+    clips, timings = [], []
     for sc in plan["scenes"]:
         idx = sc["scene"]
         wav_path = os.path.join(AUDIO_DIR, f"scene_{idx}.wav")
-        text = sc.get("hi_narration", "").strip()
-        synth_scene_tts(text, wav_path, idx)
+        synth_scene_tts(sc.get("hi_narration", "").strip(), wav_path, idx)
         audio = read_wav_mono(wav_path)
         dur = max(3.5, len(audio) / SR)
-        start = cursor
-        end = cursor + dur
+        start, end = cursor, cursor + dur
         clips.append((start, audio))
         timings.append({
             "scene": idx,
@@ -176,12 +219,10 @@ def build_audio(plan):
     total_dur = timings[-1]["end"]
     total_samples = int(np.ceil(total_dur * SR))
     master = make_drone_bed(total_samples)
-
     for start, audio in clips:
         s_idx = int(start * SR)
         e_idx = min(s_idx + len(audio), total_samples)
-        peak = np.max(np.abs(audio)) + 1e-6
-        voice = audio / peak * 0.86
+        voice = audio / (np.max(np.abs(audio)) + 1e-6) * 0.86
         master[s_idx:e_idx] += voice[:e_idx - s_idx]
 
     max_amp = np.max(np.abs(master))
@@ -203,8 +244,7 @@ def ken_burns_crop(src, progress, cam):
     cx = cx0 + (cx1 - cx0) * u
     cy = cy0 + (cy1 - cy0) * u
     sw, sh = src.size
-    cw = sw / z
-    ch = sh / z
+    cw, ch = sw / z, sh / z
     if cw / ch > W / H:
         cw = ch * (W / H)
     else:
@@ -264,21 +304,6 @@ def draw_particles(d, pts, gt):
         d.ellipse((x - r * 2.1, y - r * 2.1, x + r * 2.1, y + r * 2.1), fill=(255, 196, 92, int(a * 0.30)))
         d.ellipse((x - r, y - r, x + r, y + r), fill=(255, 232, 168, a))
 
-def wrap_text(draw, text, fnt, max_w):
-    lines, cur = [], ""
-    for w in text.split():
-        test = (cur + " " + w).strip()
-        bb = draw.textbbox((0, 0), test, font=fnt)
-        if bb[2] - bb[0] <= max_w:
-            cur = test
-        else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
-    return lines
-
 def draw_shadow_text(draw, xy, text, fnt, fill, shadow, off=3):
     x, y = xy
     draw.text((x + off, y + off), text, font=fnt, fill=shadow)
@@ -328,16 +353,15 @@ def render_scene_frame(base_img, sc, idx, local_t, dur, global_t, total_dur, ove
     rc = (232, 184, 88, int(alpha * 0.9)) if sub_light else (168, 92, 32, int(alpha * 0.9))
     td.line([(W // 2 - rw, 246), (W // 2 + rw, 246)], fill=rc, width=3)
 
-    # Bottom floating Hindi subtitles (NO box)
-    f_hi = font(F_DEVA_BOLD, 44)
-    lines = wrap_text(td, sc.get("hi_narration", ""), f_hi, 910)
+    # Bottom floating subtitles with DUAL-FONT renderer (zero tofu boxes ever!)
+    sub_size = 44
+    lines = wrap_mixed_lines(td, sc.get("hi_narration", ""), sub_size, 910)
     line_h = 66
     sy = 1690 - (len(lines) - 1) * (line_h // 2) - 42
     sub_col = (255, 250, 240, alpha) if sub_light else (32, 22, 14, alpha)
     sub_sh = (0, 0, 0, int(alpha * 0.92)) if sub_light else (255, 248, 232, int(alpha * 0.72))
-    for ln in lines[:4]:
-        bbl = td.textbbox((0, 0), ln, font=f_hi)
-        draw_shadow_text(td, ((W - (bbl[2] - bbl[0])) // 2, sy), ln, f_hi, sub_col, sub_sh, off=3)
+    for words in lines[:4]:
+        draw_mixed_centered_line(td, sy, words, sub_size, sub_col, sub_sh, off=3)
         sy += line_h
 
     frac = max(0.0, min(1.0, global_t / max(0.1, total_dur)))

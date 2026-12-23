@@ -1,0 +1,81 @@
+name: Manual & Scheduled Video Publisher
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct public MP4 URL (e.g. GitHub Release download link)"
+        required: true
+        type: string
+      title:
+        description: "YouTube Title"
+        required: true
+        type: string
+      description:
+        description: "YouTube Description (optional)"
+        required: false
+        default: ""
+      caption:
+        description: "Instagram Reels & Telegram Caption (optional)"
+        required: false
+        default: ""
+      publish_at_ist:
+        description: "Schedule IST 'YYYY-MM-DD HH:MM' (leave blank to publish NOW)"
+        required: false
+        default: ""
+      platforms:
+        description: "Which platforms to publish to"
+        required: false
+        default: "all"
+        type: choice
+        options: ["all", "youtube", "instagram", "telegram", "youtube,instagram", "youtube,telegram"]
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python deps
+        run: pip install -q requests google-api-python-client google-auth
+
+      - name: Run manual or scheduled publisher
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VIDEO_URL: ${{ github.event.inputs.video_url || '' }}
+          VIDEO_TITLE: ${{ github.event.inputs.title || '' }}
+          VIDEO_DESCRIPTION: ${{ github.event.inputs.description || '' }}
+          IG_CAPTION: ${{ github.event.inputs.caption || '' }}
+          PUBLISH_AT_IST: ${{ github.event.inputs.publish_at_ist || '' }}
+          PLATFORMS: ${{ github.event.inputs.platforms || 'all' }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 manual_publish.py
+
+      - name: Save updated publish_queue.json if changed
+        run: |
+          if git diff --quiet publish_queue.json 2>/dev/null; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add publish_queue.json
+          git commit -m "chore: update publish_queue.json"
+          git push

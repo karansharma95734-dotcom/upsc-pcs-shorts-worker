@@ -3,13 +3,21 @@ name: Manual & Scheduled Video Publisher
 on:
   workflow_dispatch:
     inputs:
+      platforms:
+        description: "Choose 'flush_queue' to publish due queued items NOW, or pick platforms for a new upload"
+        required: false
+        default: "all"
+        type: choice
+        options: ["all", "flush_queue", "youtube", "instagram", "telegram", "youtube,instagram", "youtube,telegram"]
       video_url:
-        description: "Direct public MP4 URL (e.g. GitHub Release download link)"
-        required: true
+        description: "Direct public MP4 URL (leave blank when using flush_queue)"
+        required: false
+        default: ""
         type: string
       title:
-        description: "YouTube Title"
-        required: true
+        description: "YouTube Title (leave blank when using flush_queue)"
+        required: false
+        default: ""
         type: string
       description:
         description: "YouTube Description (optional)"
@@ -23,14 +31,9 @@ on:
         description: "Schedule IST 'YYYY-MM-DD HH:MM' (leave blank to publish NOW)"
         required: false
         default: ""
-      platforms:
-        description: "Which platforms to publish to"
-        required: false
-        default: "all"
-        type: choice
-        options: ["all", "youtube", "instagram", "telegram", "youtube,instagram", "youtube,telegram"]
   schedule:
-    - cron: "*/30 * * * *"
+    # Off-peak minutes reduce GitHub cron lag/drops
+    - cron: "7,37 * * * *"
 
 permissions:
   contents: write
@@ -70,6 +73,7 @@ jobs:
         run: python3 manual_publish.py
 
       - name: Save updated publish_queue.json if changed
+        if: always()
         run: |
           if git diff --quiet publish_queue.json 2>/dev/null; then
             exit 0

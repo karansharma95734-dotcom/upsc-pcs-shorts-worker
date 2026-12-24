@@ -1,17 +1,10 @@
 """
-manual_publish.py — Instant & Scheduled (IST) publisher for YouTube, Instagram Reels & Telegram.
-Works cleanly with upsc-pcs-shorts-worker secrets at Rs. 0 extra cost.
-
-Modes:
-  - workflow_dispatch : publishes immediately (if publish_at_ist is blank/past) OR
-                        schedules YouTube natively (publishAt) and queues Instagram + Telegram
-                        in publish_queue.json for the 30-min cron.
-  - schedule (cron)   : checks publish_queue.json and publishes any due Instagram/Telegram/YouTube items.
+manual_publish.py (V2) — Instant, Scheduled (IST), and 1-Click Flush Queue publisher
+for YouTube Shorts, Instagram Reels & Telegram.
 """
 
 import json
 import os
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 import requests
@@ -22,7 +15,6 @@ TMP_VIDEO = "/tmp/manual_upload.mp4"
 
 
 def parse_ist_to_utc(ist_str):
-    """Parse 'YYYY-MM-DD HH:MM' (IST) -> UTC datetime. Returns None if blank."""
     s = (ist_str or "").strip()
     if not s:
         return None
@@ -99,7 +91,7 @@ def upload_youtube(video_path, title, description, publish_at_utc=None):
         "snippet": {
             "title": (title or "UPSC & Punjab PCS Explainer")[:98],
             "description": description or title or "",
-            "categoryId": "27",  # Education
+            "categoryId": "27",
             "defaultLanguage": "hi",
         },
         "status": status,
@@ -138,7 +130,6 @@ def publish_instagram_reel(video_url, caption):
     cid = d1["id"]
     print(f"[instagram] container created: {cid}", flush=True)
 
-    # Poll processing status (up to ~3 minutes)
     for attempt in range(18):
         time.sleep(10)
         rs = requests.get(
@@ -191,15 +182,20 @@ def wants(platforms, name):
 
 
 def handle_manual():
+    platforms = (os.environ.get("PLATFORMS") or "all").strip().lower()
+    if platforms == "flush_queue":
+        print("[manual] flush_queue selected — processing due queued items now.", flush=True)
+        handle_cron()
+        return
+
     video_url = (os.environ.get("VIDEO_URL") or "").strip()
     title = (os.environ.get("VIDEO_TITLE") or "UPSC & Punjab PCS Explainer").strip()
     description = (os.environ.get("VIDEO_DESCRIPTION") or title).strip()
     caption = (os.environ.get("IG_CAPTION") or title).strip()
     publish_at_ist = (os.environ.get("PUBLISH_AT_IST") or "").strip()
-    platforms = (os.environ.get("PLATFORMS") or "all").strip().lower()
 
     if not video_url:
-        raise RuntimeError("VIDEO_URL is required for manual_publish.yml.")
+        raise RuntimeError("VIDEO_URL is required unless platforms='flush_queue'.")
 
     pub_utc = parse_ist_to_utc(publish_at_ist)
     now_utc = datetime.now(timezone.utc)
@@ -213,7 +209,6 @@ def handle_manual():
     if wants(platforms, "youtube") or (wants(platforms, "telegram") and not is_future):
         local_mp4 = download_video(video_url)
 
-    # YouTube supports native scheduling immediately!
     if wants(platforms, "youtube"):
         upload_youtube(local_mp4, title, description, publish_at_utc=pub_utc)
         yt_done = True
@@ -236,50 +231,77 @@ def handle_manual():
             print(f"[queue] queued Instagram/Telegram for {publish_at_ist} IST ({len(q)} total in queue)", flush=True)
         return
 
-    # Instant publish for Instagram & Telegram
     if wants(platforms, "instagram"):
-        publish_instagram_reel(video_url, caption)
-        ig_done = True
+        try:
+            publish_instagram_reel(video_url, caption)
+        except Exception as e:
+            print(f"[instagram] ERROR: {e}", flush=True)
     if wants(platforms, "telegram"):
-        send_telegram(local_mp4, caption)
-        tg_done = True
+        try:
+            send_telegram(local_mp4, caption)
+        except Exception as e:
+            print(f"[telegram] ERROR: {e}", flush=True)
 
 
 def handle_cron():
     q = load_queue()
+    now_utc = datetime.now(timezone.utc)
+    print(f"[cron] now_utc={now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')} | items={len(q)}", flush=True)
     if not q:
         print("[cron] queue empty — nothing to publish.", flush=True)
         return
-    now_utc = datetime.now(timezone.utc)
+
     changed = False
     remaining = []
-    for item in q:
+    for i, item in enumerate(q):
         try:
             due_utc = datetime.strptime(item["publish_at_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except Exception:
+            print(f"[cron] item {i+1}: invalid publish_at_utc -> keeping", flush=True)
             remaining.append(item)
             continue
 
         if due_utc > now_utc:
+            print(f"[cron] item {i+1}: not due yet ({item.get('publish_at_ist')} IST)", flush=True)
             remaining.append(item)
             continue
 
-        print(f"[cron] publishing due item: {item.get('title')} ({item.get('publish_at_ist')} IST)", flush=True)
+        print(f"[cron] item {i+1}: DUE -> {item.get('title')} ({item.get('publish_at_ist')} IST)", flush=True)
         local_mp4 = None
         if not item.get("yt_done") or not item.get("tg_done"):
-            local_mp4 = download_video(item["video_url"])
+            try:
+                local_mp4 = download_video(item["video_url"])
+            except Exception as e:
+                print(f"[download] ERROR: {e}", flush=True)
 
-        if not item.get("yt_done"):
-            upload_youtube(local_mp4, item.get("title", ""), item.get("description", ""), publish_at_utc=None)
-            item["yt_done"] = True
-            changed = True
+        if not item.get("yt_done") and local_mp4:
+            try:
+                upload_youtube(local_mp4, item.get("title", ""), item.get("description", ""), publish_at_utc=None)
+                item["yt_done"] = True
+                changed = True
+            except Exception as e:
+                print(f"[youtube] ERROR: {e}", flush=True)
+
         if not item.get("ig_done"):
-            publish_instagram_reel(item["video_url"], item.get("caption", ""))
-            item["ig_done"] = True
-            changed = True
-        if not item.get("tg_done"):
-            send_telegram(local_mp4, item.get("caption", ""))
-            item["tg_done"] = True
+            try:
+                publish_instagram_reel(item["video_url"], item.get("caption", ""))
+                item["ig_done"] = True
+                changed = True
+            except Exception as e:
+                print(f"[instagram] ERROR: {e}", flush=True)
+
+        if not item.get("tg_done") and local_mp4:
+            try:
+                send_telegram(local_mp4, item.get("caption", ""))
+                item["tg_done"] = True
+                changed = True
+            except Exception as e:
+                print(f"[telegram] ERROR: {e}", flush=True)
+
+        # Keep item in queue only if at least one platform is still pending
+        if not (item.get("yt_done") and item.get("ig_done") and item.get("tg_done")):
+            remaining.append(item)
+        else:
             changed = True
 
     if changed or len(remaining) != len(q):

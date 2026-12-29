@@ -23,14 +23,22 @@ on:
         description: "YouTube Description (optional)"
         required: false
         default: ""
+        type: string
+      tags:
+        description: "YouTube Tags (comma-separated, optional)"
+        required: false
+        default: ""
+        type: string
       caption:
         description: "Instagram Reels & Telegram Caption (optional)"
         required: false
         default: ""
+        type: string
       publish_at_ist:
         description: "Schedule IST 'YYYY-MM-DD HH:MM' (leave blank to publish NOW)"
         required: false
         default: ""
+        type: string
   schedule:
     # Off-peak minutes reduce GitHub cron lag/drops
     - cron: "7,37 * * * *"
@@ -60,6 +68,7 @@ jobs:
           VIDEO_URL: ${{ github.event.inputs.video_url || '' }}
           VIDEO_TITLE: ${{ github.event.inputs.title || '' }}
           VIDEO_DESCRIPTION: ${{ github.event.inputs.description || '' }}
+          VIDEO_TAGS: ${{ github.event.inputs.tags || '' }}
           IG_CAPTION: ${{ github.event.inputs.caption || '' }}
           PUBLISH_AT_IST: ${{ github.event.inputs.publish_at_ist || '' }}
           PLATFORMS: ${{ github.event.inputs.platforms || 'all' }}

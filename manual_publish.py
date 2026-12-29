@@ -1,6 +1,6 @@
 """
-manual_publish.py (V2) — Instant, Scheduled (IST), and 1-Click Flush Queue publisher
-for YouTube Shorts, Instagram Reels & Telegram.
+manual_publish.py (V2.1) — Instant, Scheduled (IST), and 1-Click Flush Queue publisher
+for YouTube Shorts, Instagram Reels & Telegram (with YouTube Tags support).
 """
 
 import json
@@ -25,6 +25,35 @@ def parse_ist_to_utc(ist_str):
         except ValueError:
             continue
     raise ValueError(f"Invalid publish_at_ist format '{s}'. Use 'YYYY-MM-DD HH:MM' (24-hour IST).")
+
+
+def parse_tags(raw_tags, max_total_chars=480):
+    """Parse comma-separated string or list into clean YouTube tags within YT's 500-char limit."""
+    if not raw_tags:
+        return []
+    if isinstance(raw_tags, list):
+        candidates = [str(x) for x in raw_tags]
+    else:
+        candidates = str(raw_tags).split(",")
+
+    seen = set()
+    cleaned = []
+    total_len = 0
+    for item in candidates:
+        tag = item.strip().lstrip("#").strip()
+        if not tag:
+            continue
+        key = tag.lower()
+        if key in seen:
+            continue
+        # Account for comma/quote overhead in YouTube's 500-char tags cap
+        added_len = len(tag) + (2 if " " in tag else 0) + (1 if cleaned else 0)
+        if total_len + added_len > max_total_chars:
+            break
+        seen.add(key)
+        cleaned.append(tag)
+        total_len += added_len
+    return cleaned
 
 
 def load_queue():
@@ -56,7 +85,7 @@ def download_video(url, dst=TMP_VIDEO):
     return dst
 
 
-def upload_youtube(video_path, title, description, publish_at_utc=None):
+def upload_youtube(video_path, title, description, tags=None, publish_at_utc=None):
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -87,13 +116,18 @@ def upload_youtube(video_path, title, description, publish_at_utc=None):
         status["privacyStatus"] = "public"
         mode = "PUBLIC NOW"
 
+    snippet = {
+        "title": (title or "UPSC & Punjab PCS Explainer")[:98],
+        "description": description or title or "",
+        "categoryId": "27",
+        "defaultLanguage": "hi",
+    }
+    clean_tags = parse_tags(tags)
+    if clean_tags:
+        snippet["tags"] = clean_tags
+
     body = {
-        "snippet": {
-            "title": (title or "UPSC & Punjab PCS Explainer")[:98],
-            "description": description or title or "",
-            "categoryId": "27",
-            "defaultLanguage": "hi",
-        },
+        "snippet": snippet,
         "status": status,
     }
     media = MediaFileUpload(video_path, mimetype="video/mp4", chunksize=4 * 1024 * 1024, resumable=True)
@@ -102,7 +136,7 @@ def upload_youtube(video_path, title, description, publish_at_utc=None):
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp.get("id", "")
-    print(f"[youtube] OK {mode} -> https://youtu.be/{vid}", flush=True)
+    print(f"[youtube] OK {mode} (tags={len(clean_tags)}) -> https://youtu.be/{vid}", flush=True)
     return vid
 
 
@@ -191,6 +225,7 @@ def handle_manual():
     video_url = (os.environ.get("VIDEO_URL") or "").strip()
     title = (os.environ.get("VIDEO_TITLE") or "UPSC & Punjab PCS Explainer").strip()
     description = (os.environ.get("VIDEO_DESCRIPTION") or title).strip()
+    tags = parse_tags(os.environ.get("VIDEO_TAGS") or "")
     caption = (os.environ.get("IG_CAPTION") or title).strip()
     publish_at_ist = (os.environ.get("PUBLISH_AT_IST") or "").strip()
 
@@ -210,7 +245,7 @@ def handle_manual():
         local_mp4 = download_video(video_url)
 
     if wants(platforms, "youtube"):
-        upload_youtube(local_mp4, title, description, publish_at_utc=pub_utc)
+        upload_youtube(local_mp4, title, description, tags=tags, publish_at_utc=pub_utc)
         yt_done = True
 
     if is_future:
@@ -220,6 +255,7 @@ def handle_manual():
                 "video_url": video_url,
                 "title": title,
                 "description": description,
+                "tags": tags,
                 "caption": caption,
                 "publish_at_ist": publish_at_ist,
                 "publish_at_utc": pub_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -276,7 +312,13 @@ def handle_cron():
 
         if not item.get("yt_done") and local_mp4:
             try:
-                upload_youtube(local_mp4, item.get("title", ""), item.get("description", ""), publish_at_utc=None)
+                upload_youtube(
+                    local_mp4,
+                    item.get("title", ""),
+                    item.get("description", ""),
+                    tags=item.get("tags"),
+                    publish_at_utc=None,
+                )
                 item["yt_done"] = True
                 changed = True
             except Exception as e:
